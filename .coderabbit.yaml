@@ -32,6 +32,8 @@ reviews:
         - "**/AGENTS.md"
         - "**/.cursor/rules/**"
         - "**/CLAUDE.md"
+        - files: ".coderabbit/README.md"
+          applyTo: "**"
     multi_repo_analysis:
       automatic_linking_mode: disabled
       linked_repositories:
