@@ -1,8 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { execFile: nodeExecFile, spawn: nodeSpawn } = require('node:child_process');
-const { promisify } = require('node:util');
-const { StringDecoder } = require('node:string_decoder');
+const { promisify, TextDecoder } = require('node:util');
 
 const DEFAULT_IMAGE = 'node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694';
 const PROFILE = 'RUMBO_DOCKER_DESKTOP_WSL2_V1';
@@ -302,7 +301,7 @@ function createDockerSandboxAdapter(options = {}) {
       await inspectContainer(name, image);
       const resultJson = await new Promise((resolve, reject) => {
         let stdoutBuffer = '';
-        const stdoutDecoder = new StringDecoder('utf8');
+        const stdoutDecoder = new TextDecoder('utf-8', { fatal: true });
         let stdoutBytes = 0;
         let stderrBytes = 0;
         let resultValue;
@@ -395,7 +394,8 @@ function createDockerSandboxAdapter(options = {}) {
               abort(new Error('sandbox_stdout_limit'));
               return;
             }
-            stdoutBuffer += stdoutDecoder.write(chunk);
+            try { stdoutBuffer += stdoutDecoder.decode(chunk, { stream: true }); }
+            catch { abort(new Error('sandbox_stdout_invalid_utf8')); return; }
             if (stdoutBuffer.length > POLICY.maxStdoutBytes) {
               abort(new Error('sandbox_stdout_limit'));
               return;
@@ -419,9 +419,8 @@ function createDockerSandboxAdapter(options = {}) {
             const pending = Array.from(pendingHostCalls.values());
             if (pending.length) await Promise.all(pending);
             if (finished) return;
-            const incompleteUtf8 = stdoutDecoder.lastNeed > 0;
-            stdoutBuffer += stdoutDecoder.end();
-            if (incompleteUtf8) return abort(new Error('sandbox_stdout_invalid_utf8'));
+            try { stdoutBuffer += stdoutDecoder.decode(); }
+            catch { return abort(new Error('sandbox_stdout_invalid_utf8')); }
             if (stdoutBuffer.length > 0) return abort(new Error('sandbox_protocol_unterminated_frame'));
             clearTimeout(timer);
             if (failure) {
