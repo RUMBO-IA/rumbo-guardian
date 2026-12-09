@@ -80,6 +80,13 @@ function createReadOnlyMcpDispatcher() {
     if (!isRecord(response.result.structuredContent)) {
       return { ...deny('mcp_result_validation', 'structured_mcp_result_required'), executed: true, invocationAttempted: true, effectOutcome: 'FAILED' };
     }
+    const outputSchema = toolCatalog.find(tool => tool.name === proposal.tool)?.outputSchema;
+    if (outputSchema) {
+      const schemaError = validateSchemaValue(response.result.structuredContent, outputSchema, '$output', 0, { allowUnconstrained: true });
+      if (schemaError) {
+        return { ...deny('mcp_result_validation', 'mcp_output_schema_invalid:' + schemaError), executed: true, invocationAttempted: true, effectOutcome: 'FAILED' };
+      }
+    }
     return {
       decision: 'ALLOW',
       stage: 'executed',
