@@ -33,13 +33,27 @@ function containerInfo(overrides = {}) {
 function fakeExecFile(options = {}) {
   const calls = [];
   const containers = new Set(options.initialContainers || []);
-  const execFile = (file, args, opts, callback) => {
-    calls.push({ file, args: [...args] });
+  const execFile = (file, rawArgs, opts, callback) => {
+    let host = null;
+    let args = [...rawArgs];
+    if (args[0] === '--host') {
+      host = args[1];
+      args = args.slice(2);
+    }
+    calls.push({ file, args: [...args], rawArgs: [...rawArgs], dockerHost: host });
     let stdout = '';
     let error = null;
-    if (args[0] === 'image' && args[1] === 'inspect') stdout = JSON.stringify([image]);
-    else if (args[0] === 'info') stdout = options.engine || 'Docker Desktop|linux|6.18.33.1-microsoft-standard-WSL2';
-    else if (args[0] === 'create') {
+    if (args[0] === 'context' && args[1] === 'show') stdout = options.contextName || 'desktop-linux';
+    else if (args[0] === 'context' && args[1] === 'inspect') {
+      stdout = JSON.stringify([{ Endpoints: { docker: { Host: options.contextHost || 'npipe:////./pipe/dockerDesktopLinuxEngine' } } }]);
+    } else if (args[0] === 'image' && args[1] === 'inspect') stdout = JSON.stringify([image]);
+    else if (args[0] === 'info') {
+      const engine = options.engine || 'Docker Desktop|linux|6.18.33.1-microsoft-standard-WSL2';
+      const daemonId = options.daemonId || 'rumbo-engine-a';
+      if (args[2] === '{{.ID}}') stdout = daemonId;
+      else if (typeof args[2] === 'string' && args[2].includes('{{.ID}}')) stdout = daemonId + '|' + engine;
+      else stdout = engine;
+    } else if (args[0] === 'create') {
       const nameIndex = args.indexOf('--name');
       if (nameIndex >= 0) containers.add(args[nameIndex + 1]);
       stdout = 'fake-container-id';
@@ -166,6 +180,34 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     const execFile = fakeExecFile({ engine: 'Docker Desktop|linux|6.18.33.1-generic' });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await assert.rejects(adapter.attest({ nonce: 'c'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /wsl2_engine_required/);
+    ok();
+  }
+
+  {
+    const execFile = fakeExecFile({ contextHost: 'npipe:////./pipe/dockerDesktopLinuxEngine' });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await adapter.attest({ nonce: 'e'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    execFile.options.contextHost = 'npipe:////./pipe/otherDockerEngine';
+    await adapter.attest({ nonce: 'f'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    const pinnedCalls = execFile.calls.filter(call => call.dockerHost !== null);
+    assert.ok(pinnedCalls.length > 0, 'all daemon operations must use a pinned Docker endpoint');
+    assert.ok(pinnedCalls.every(call => call.dockerHost === 'npipe:////./pipe/dockerDesktopLinuxEngine'));
+    assert.equal(execFile.calls.filter(call => call.args[0] === 'context' && call.args[1] === 'show').length, 1);
+    ok();
+  }
+
+  {
+    const execFile = fakeExecFile();
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await adapter.attest({ nonce: '1'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    const psCount = execFile.calls.filter(call => call.args[0] === 'ps').length;
+    execFile.options.daemonId = 'rumbo-engine-b';
+    await assert.rejects(
+      adapter.attest({ nonce: '2'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }),
+      /sandbox_docker_daemon_identity_changed/
+    );
+    assert.equal(execFile.calls.filter(call => call.args[0] === 'ps').length, psCount,
+      'identity mismatch must block reconciliation before enumerating or deleting containers');
     ok();
   }
 
@@ -491,6 +533,6 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 22);
+  assert.equal(passed, 24);
   console.log('RUMBO Docker sandbox adapter: ' + passed + '/22 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
