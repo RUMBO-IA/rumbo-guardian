@@ -184,6 +184,25 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   }
 
   {
+    for (const contextHost of [
+      'npipe:////remote-host/pipe/docker_engine',
+      'unix://remote-host/var/run/docker.sock',
+      'tcp://127.0.0.1:2376',
+      'ssh://user@remote-host'
+    ]) {
+      const execFile = fakeExecFile({ contextHost });
+      const { adapter } = createDockerSandboxAdapter({ execFile });
+      await assert.rejects(
+        adapter.attest({ nonce: '4'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }),
+        /sandbox_docker_endpoint_unsupported/
+      );
+      assert.equal(execFile.calls.some(call => call.args[0] === 'ps' || call.args[0] === 'create'), false,
+        'remote endpoint rejection must precede daemon reconciliation and container creation');
+    }
+    ok();
+  }
+
+  {
     const execFile = fakeExecFile({ contextHost: 'npipe:////./pipe/dockerDesktopLinuxEngine' });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await adapter.attest({ nonce: 'e'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
@@ -547,6 +566,6 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 24);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/24 PASS');
+  assert.equal(passed, 25);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/25 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
