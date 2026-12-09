@@ -39,7 +39,7 @@ The sandbox cannot connect to providers directly because its network is disabled
 - `describeToolJson`: retrieve the schema for one registered tool.
 - `invokeToolJson`: submit a proposal to the existing Code Mode/dispatcher boundary.
 
-Every invocation still passes through the existing dispatcher and its authorization/effect controls. The adapter also bounds total RPC calls, schema lookups, and tool calls per execution. Unknown methods, malformed protocol messages, output overflow, duplicate IDs, and timeouts fail closed.
+Every invocation passes through a host dispatcher. The Guardian-specific adapter currently registers only the four MCP contract tools explicitly annotated read-only, non-destructive, and closed-world, and calls the existing `tools/call` handler in-process. It has no write path. It does not replace `agent-tool-dispatcher-v4`; any future writable tool must use that authorized dispatcher and its replay/effect controls. The adapter also bounds total RPC calls, schema lookups, and tool calls per execution. Unknown methods, malformed protocol messages, output overflow, duplicate IDs, and timeouts fail closed.
 
 Tool argument schemas must be explicit top-level object schemas with unknown top-level fields rejected (or validated by a declared `additionalProperties` schema). Nested object schemas must explicitly reject, explicitly allow, or validate additional fields; an omitted policy fails closed. Arrays require an item schema. Unsupported schema keywords are rejected rather than silently ignored.
 
@@ -54,7 +54,7 @@ This is **host-side integrity evidence**, not hardware attestation, a remote att
 - Containers share the WSL2 Linux kernel. This is not gVisor, Kata Containers, or a separate VM per execution; kernel vulnerabilities remain in scope.
 - The adapter does not rely on AppArmor because an enforcing AppArmor profile was not established in the inspected environment.
 - Seccomp, capability dropping, read-only root, no network, no mounts, and WSL2 VM separation provide defense in depth, not a mathematical guarantee against kernel escape.
-- The current integration test uses a synthetic `mcp.echo` dispatcher. It proves the execution boundary and mediated RPC path, not compatibility with every live MCP server or production tool schema.
+- The local integration test exercises Guardian's existing `analyze_url`, `explain_signal`, and `verify_ledger` MCP tools through the real `tools/call` handler, inside the Docker sandbox. It does not call live providers or use credentials, and does not prove compatibility with every external MCP server.
 - The application must supply a complete, trusted tool catalog whose names and effects exactly match the dispatcher. Missing or mismatched definitions fail at construction.
 - Do not pass secrets in generated code or tool arguments. Credentials must remain in host-side connectors and dispatcher implementations.
 
