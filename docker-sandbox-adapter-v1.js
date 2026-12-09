@@ -90,7 +90,8 @@ function createDockerSandboxAdapter(options = {}) {
   const orphanedContainers = new Set();
   const maxOrphanedContainers = 1;
 
-  async function docker(args, timeout = 8000) {
+  let pinnedDockerHost = null;
+  async function dockerRaw(args, timeout = 8000) {
     const result = await execFileAsync(dockerPath, args, {
       windowsHide: true,
       timeout,
@@ -98,6 +99,35 @@ function createDockerSandboxAdapter(options = {}) {
       encoding: 'utf8'
     });
     return String((typeof result === 'string' ? result : result.stdout) || '').trim();
+  }
+  async function resolveDockerHost() {
+    if (pinnedDockerHost) return pinnedDockerHost;
+    let host = typeof options.dockerHost === 'string' ? options.dockerHost.trim() : '';
+    if (!host && process.env.DOCKER_CONTEXT) {
+      const contextName = process.env.DOCKER_CONTEXT.trim();
+      if (!contextName || /[\\r\\n]/.test(contextName)) throw new Error('sandbox_docker_context_invalid');
+      const contexts = parseJson(await dockerRaw(['context', 'inspect', contextName]), 'docker_context_inspect');
+      if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
+      host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
+    } else if (!host && process.env.DOCKER_HOST) {
+      host = process.env.DOCKER_HOST.trim();
+    } else if (!host) {
+      const contextName = await dockerRaw(['context', 'show']);
+      if (!contextName || /[\\r\\n]/.test(contextName)) throw new Error('sandbox_docker_context_invalid');
+      const contexts = parseJson(await dockerRaw(['context', 'inspect', contextName]), 'docker_context_inspect');
+      if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
+      host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
+    }
+    if (typeof host !== 'string' || host.length > 512 || /[\\r\\n]/.test(host) ||
+        !/^(?:npipe|unix):\\/\\//i.test(host)) {
+      throw new Error('sandbox_docker_endpoint_unsupported');
+    }
+    pinnedDockerHost = host;
+    return pinnedDockerHost;
+  }
+  async function docker(args, timeout = 8000) {
+    const host = await resolveDockerHost();
+    return dockerRaw(['--host', host, ...args], timeout);
   }
   async function removeContainer(name, timeout = 5000) {
     let lastError;
@@ -370,6 +400,7 @@ function createDockerSandboxAdapter(options = {}) {
       containerMayExist = true;
       await docker(createArgs(name, RUNNER_SOURCE, true));
       await inspectContainer(name, image);
+      const dockerHost = await resolveDockerHost();
       const resultJson = await new Promise((resolve, reject) => {
         let stdoutBuffer = '';
         const stdoutDecoder = new TextDecoder('utf-8', { fatal: true });
@@ -469,7 +500,7 @@ function createDockerSandboxAdapter(options = {}) {
           throw new Error('sandbox_protocol_message_unknown');
         };
         try {
-          child = spawn(dockerPath, ['start', '-ai', name], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+          child = spawn(dockerPath, ['--host', dockerHost, 'start', '-ai', name], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
           child.stdin.on('error', error => abort(new Error('sandbox_stdin_error:' + String(error && error.message || error))));
           child.stdout.on('data', chunk => {
             if (failure || finished) return;
