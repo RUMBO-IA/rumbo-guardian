@@ -124,17 +124,26 @@ function createDockerSandboxAdapter(options = {}) {
     }
   }
   async function reconcileOrphanedContainers() {
-    for (const name of Array.from(orphanedContainers)) {
+    const namesOutput = await docker(['ps', '-a', '--format', '{{.Names}}']);
+    const discovered = namesOutput.split(/\r?\n/).map(name => name.trim()).filter(name =>
+      /^rumbo-(?:code|attest)-[a-f0-9]{24}$/.test(name));
+    const discoveredSet = new Set(discovered);
+    const knownQuarantine = new Set(orphanedContainers);
+
+    for (const name of knownQuarantine) {
       try {
-        const matches = await docker(['ps', '-a', '--format', '{{.Names}}', '--filter', 'name=^/' + name + '$']);
-        if (matches && matches !== name) throw new Error('sandbox_orphan_reconciliation_ambiguous:' + name);
-        if (matches === name) await removeContainer(name, 5000);
+        if (discoveredSet.has(name)) await removeContainer(name, 5000);
         orphanedContainers.delete(name);
       } catch (error) {
         const blocked = new Error('sandbox_orphan_reconciliation_required:' + name);
         blocked.cause = error;
         throw blocked;
       }
+    }
+
+    const unknownResiduals = discovered.filter(name => !knownQuarantine.has(name));
+    if (unknownResiduals.length) {
+      throw new Error('sandbox_orphan_container_reconciliation_required:' + unknownResiduals.slice(0, 4).join(','));
     }
   }
   async function inspectImage() {
