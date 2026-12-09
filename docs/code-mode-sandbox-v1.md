@@ -41,7 +41,7 @@ The sandbox cannot connect to providers directly because its network is disabled
 
 Every invocation still passes through the existing dispatcher and its authorization/effect controls. The adapter also bounds total RPC calls, schema lookups, and tool calls per execution. Unknown methods, malformed protocol messages, output overflow, duplicate IDs, and timeouts fail closed.
 
-Tool schemas must be explicit object schemas. Unknown properties must be rejected (or validated by a declared `additionalProperties` schema); arrays require an item schema. Unsupported schema keywords are rejected rather than silently ignored.
+Tool argument schemas must be explicit top-level object schemas with unknown top-level fields rejected (or validated by a declared `additionalProperties` schema). Nested object schemas must explicitly reject, explicitly allow, or validate additional fields; an omitted policy fails closed. Arrays require an item schema. Unsupported schema keywords are rejected rather than silently ignored.
 
 ## Attestation semantics
 
