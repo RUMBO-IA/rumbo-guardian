@@ -20,6 +20,9 @@ function validateSchemaValue(value,schema,path,depth){
   if(Object.prototype.hasOwnProperty.call(schema,'const')&&canonicalizeJcs(value)!==canonicalizeJcs(schema.const))return path+':const_mismatch';
   if(Array.isArray(schema.enum)&&!schema.enum.some(x=>canonicalizeJcs(value)===canonicalizeJcs(x)))return path+':enum_mismatch';
   const type=schema.type;
+  if(typeof type!=='string')return path+':explicit_type_required';
+  if(type==='array'&&!isRecord(schema.items))return path+':array_items_schema_required';
+  if(type==='object'&&(!isRecord(schema.properties)||(schema.additionalProperties!==false&&!isRecord(schema.additionalProperties))))return path+':object_schema_must_be_closed';
   if(typeof type==='string'){
     const valid=type==='object'?isRecord(value):type==='array'?Array.isArray(value):type==='string'?typeof value==='string':type==='number'?typeof value==='number'&&Number.isFinite(value):type==='integer'?typeof value==='number'&&Number.isSafeInteger(value):type==='boolean'?typeof value==='boolean':type==='null'?value===null:false;
     if(!valid)return path+':type_mismatch:'+type;
@@ -50,6 +53,8 @@ function createCatalog(dispatcher,toolCatalog){
     if(!isRecord(item)||typeof item.name!=='string'||!item.name||typeof item.effect!=='string'||!item.effect)throw new Error('tool_catalog_entry_invalid');
     if(catalog.has(item.name))throw new Error('duplicate_catalog_tool');
     if(!Object.prototype.hasOwnProperty.call(item,'inputSchema')||!isRecord(item.inputSchema))throw new Error('tool_input_schema_required');
+    if(item.inputSchema.type!=='object')throw new Error('tool_input_schema_must_be_object');
+    if(!isRecord(item.inputSchema.properties)||(item.inputSchema.additionalProperties!==false&&!isRecord(item.inputSchema.additionalProperties)))throw new Error('tool_input_schema_must_be_closed');
     if(item.outputSchema!==undefined&&!isRecord(item.outputSchema))throw new Error('tool_output_schema_invalid');
     const registeredTool=registeredByName.get(item.name);
     if(!registeredTool)throw new Error('catalog_tool_not_registered');
