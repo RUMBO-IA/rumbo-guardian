@@ -148,11 +148,14 @@ function createDockerSandboxAdapter(options = {}) {
     const cfg = info.Config || {};
     const mounts = Array.isArray(info.Mounts) ? info.Mounts : [];
     const tmpfs = hc.Tmpfs && hc.Tmpfs['/tmp'];
+    const tmpfsOptions = typeof tmpfs === 'string' ? tmpfs.split(',') : [];
+    const securityOptions = Array.isArray(hc.SecurityOpt) ? hc.SecurityOpt : [];
     const valid = info.Image === image.Id &&
       hc.NetworkMode === 'none' &&
       hc.ReadonlyRootfs === true &&
       Array.isArray(hc.CapDrop) && hc.CapDrop.includes('ALL') &&
-      Array.isArray(hc.SecurityOpt) && hc.SecurityOpt.includes('no-new-privileges') &&
+      (!hc.CapAdd || hc.CapAdd.length === 0) &&
+      securityOptions.includes('no-new-privileges') && !securityOptions.some(x => String(x).startsWith('seccomp=')) &&
       hc.PidsLimit === POLICY.pidsLimit &&
       hc.Memory === POLICY.memoryBytes &&
       hc.MemorySwap === POLICY.memorySwapBytes &&
@@ -170,7 +173,8 @@ function createDockerSandboxAdapter(options = {}) {
       (!hc.Devices || hc.Devices.length === 0) &&
       (!hc.DeviceRequests || hc.DeviceRequests.length === 0) &&
       mounts.every(m => m.Type === 'tmpfs') &&
-      typeof tmpfs === 'string' && tmpfs.includes('noexec') && tmpfs.includes('nosuid') &&
+      Object.keys(hc.Tmpfs || {}).length === 1 &&
+      ['rw', 'noexec', 'nosuid', 'nodev', 'size=16m', 'uid=65532', 'gid=65532'].every(x => tmpfsOptions.includes(x)) &&
       cfg.User === POLICY.user &&
       cfg.WorkingDir === POLICY.workdir &&
       cfg.Image === imageRef &&
@@ -270,6 +274,8 @@ function createDockerSandboxAdapter(options = {}) {
     const name = makeName('rumbo-code');
     let child;
     try {
+      const engine = await inspectEngine();
+      if (engine.operatingSystem !== attestation.engine.operatingSystem || engine.osType !== attestation.engine.osType || engine.kernel !== attestation.engine.kernel) throw new Error('sandbox_engine_changed_after_attestation');
       const image = await inspectImage();
       if (image.Id !== attestation.imageId) throw new Error('sandbox_image_changed_after_attestation');
       await docker(createArgs(name, RUNNER_SOURCE, true));
