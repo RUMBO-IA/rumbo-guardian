@@ -16,6 +16,7 @@ function containerInfo(overrides = {}) {
     Image: image.Id,
     HostConfig: {
       NetworkMode: 'none', ReadonlyRootfs: true, CapDrop: ['ALL'],
+      LogConfig: { Type: 'none', Config: {} },
       SecurityOpt: ['no-new-privileges'], PidsLimit: POLICY.pidsLimit,
       Memory: POLICY.memoryBytes, MemorySwap: POLICY.memorySwapBytes,
       NanoCpus: POLICY.nanoCpus, ShmSize: POLICY.shmBytes,
@@ -31,23 +32,36 @@ function containerInfo(overrides = {}) {
 }
 function fakeExecFile(options = {}) {
   const calls = [];
+  const containers = new Set();
   const execFile = (file, args, opts, callback) => {
     calls.push({ file, args: [...args] });
     let stdout = '';
     let error = null;
     if (args[0] === 'image' && args[1] === 'inspect') stdout = JSON.stringify([image]);
     else if (args[0] === 'info') stdout = options.engine || 'Docker Desktop|linux|6.18.33.1-microsoft-standard-WSL2';
-    else if (args[0] === 'create') stdout = 'fake-container-id';
-    else if (args[0] === 'inspect') {
+    else if (args[0] === 'create') {
+      const nameIndex = args.indexOf('--name');
+      if (nameIndex >= 0) containers.add(args[nameIndex + 1]);
+      stdout = 'fake-container-id';
+    } else if (args[0] === 'ps' && args[1] === '-aq') {
+      const filterIndex = args.indexOf('--filter');
+      const filter = filterIndex >= 0 ? args[filterIndex + 1] : '';
+      const match = /^name=\^\/(.+)\$/.exec(filter);
+      const selected = match ? [...containers].filter(name => new RegExp(match[1]).test('/' + name)) : [...containers];
+      stdout = selected.map(name => 'fake-' + name).join('\n');
+    } else if (args[0] === 'inspect') {
       let info = containerInfo();
       if (options.bindMount) info.Mounts = [{ Type: 'bind', Source: 'C:/Users', Destination: '/host' }];
       if (options.proxyEnv) info.Config.Env = [...image.Config.Env, 'HTTPS_PROXY=http://user:pass@proxy.invalid:8080'];
       if (options.policyMismatch) info.HostConfig.NetworkMode = 'bridge';
       if (options.hostPid) info.HostConfig.PidMode = 'host';
+      if (options.logDriver) info.HostConfig.LogConfig.Type = options.logDriver;
+      if (options.logOptions) info.HostConfig.LogConfig.Config = options.logOptions;
       stdout = JSON.stringify([info]);
     } else if (args[0] === 'start') stdout = JSON.stringify(options.probe || probe);
     else if (args[0] === 'rm' && options.rmFailure) error = new Error('simulated_rm_failure');
-    else if (args[0] === 'rm' || args[0] === 'kill') stdout = args[1] || '';
+    else if (args[0] === 'rm') { containers.delete(args[2]); stdout = args[2] || ''; }
+    else if (args[0] === 'kill') stdout = args[1] || '';
     else error = new Error('unexpected_docker_command:' + args.join(' '));
     setImmediate(() => callback(error, stdout, ''));
   };
@@ -119,6 +133,9 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     assert.ok(create.args.includes('--cap-drop') && create.args.includes('ALL'));
     assert.ok(create.args.includes('--security-opt') && create.args.includes('no-new-privileges'));
     assert.ok(create.args.includes('--pull=never'));
+    const logDriverIndex = create.args.indexOf('--log-driver');
+    assert.notEqual(logDriverIndex, -1);
+    assert.equal(create.args[logDriverIndex + 1], 'none');
     ok();
   }
 
@@ -149,6 +166,13 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     const execFile = fakeExecFile({ proxyEnv: true });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await assert.rejects(adapter.attest({ nonce: 'a'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
+    ok();
+  }
+
+  {
+    const execFile = fakeExecFile({ logDriver: 'json-file' });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await assert.rejects(adapter.attest({ nonce: 'b'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
     ok();
   }
 
@@ -374,6 +398,10 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     execFile.options.rmFailure=true;
     await assert.rejects(adapter.run(runInput),/sandbox_container_cleanup_failed:rumbo-code-/);
     assert.ok(execFile.calls.filter(x=>x.args[0]==='rm').length>=3);
+    const createsAfterCleanupFailure = execFile.calls.filter(x=>x.args[0]==='create').length;
+    await assert.rejects(adapter.run(runInput),/sandbox_orphan_reconciliation_required:rumbo-code-/);
+    assert.equal(execFile.calls.filter(x=>x.args[0]==='create').length,createsAfterCleanupFailure);
+    assert.equal(spawn.calls.length,1);
     execFile.options.rmFailure=false;
     const recovered=JSON.parse(await adapter.run(runInput));
     assert.equal(JSON.parse(recovered.mediatedReply).decision,'ALLOW');
@@ -449,6 +477,6 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 20);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/20 PASS');
+  assert.equal(passed, 21);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/21 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
