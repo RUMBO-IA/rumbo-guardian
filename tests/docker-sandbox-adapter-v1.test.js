@@ -198,8 +198,10 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
 
   {
     const execFile = fakeExecFile();
-    const { adapter } = createDockerSandboxAdapter({ execFile });
-    await adapter.attest({ nonce: '1'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    const spawn = fakeSpawn();
+    const { adapter } = createDockerSandboxAdapter({ execFile, spawn });
+    const firstNonce = '1'.repeat(64);
+    const attestation = await adapter.attest({ nonce: firstNonce, profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
     const psCount = execFile.calls.filter(call => call.args[0] === 'ps').length;
     execFile.options.daemonId = 'rumbo-engine-b';
     await assert.rejects(
@@ -208,6 +210,18 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     );
     assert.equal(execFile.calls.filter(call => call.args[0] === 'ps').length, psCount,
       'identity mismatch must block reconciliation before enumerating or deleting containers');
+    await assert.rejects(adapter.run({
+      requestJson: JSON.stringify({ language: 'javascript', code: 'return 1;' }),
+      nonce: firstNonce,
+      attestation,
+      capabilities: { toolsJson: '[]', describeToolJson: async () => '{}', invokeToolJson: async () => '{}' }
+    }), /sandbox_docker_daemon_identity_changed/);
+    assert.equal(execFile.calls.filter(call => call.args[0] === 'ps').length, psCount,
+      'run must preserve quarantine ownership when the daemon identity changes');
+    assert.equal(spawn.calls.length, 0);
+    execFile.options.daemonId = 'rumbo-engine-a';
+    const recovered = await adapter.attest({ nonce: '3'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    assert.equal(recovered.engine.id, 'rumbo-engine-a');
     ok();
   }
 

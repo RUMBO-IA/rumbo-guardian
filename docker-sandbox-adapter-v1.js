@@ -126,8 +126,25 @@ function createDockerSandboxAdapter(options = {}) {
     pinnedDockerHost = host;
     return pinnedDockerHost;
   }
+  let boundDockerDaemonId = null;
+  async function assertDockerDaemonIdentity() {
+    if (!boundDockerDaemonId) return;
+    const host = await resolveDockerHost();
+    let currentId;
+    try {
+      currentId = await dockerRaw(['--host', host, 'info', '--format', '{{.ID}}']);
+    } catch (cause) {
+      const error = new Error('sandbox_docker_daemon_identity_unavailable');
+      error.cause = cause;
+      throw error;
+    }
+    if (!currentId || currentId !== boundDockerDaemonId) {
+      throw new Error('sandbox_docker_daemon_identity_changed');
+    }
+  }
   async function docker(args, timeout = 8000) {
     const host = await resolveDockerHost();
+    await assertDockerDaemonIdentity();
     return dockerRaw(['--host', host, ...args], timeout);
   }
   async function removeContainer(name, timeout = 5000) {
@@ -189,13 +206,21 @@ function createDockerSandboxAdapter(options = {}) {
     return image;
   }
   async function inspectEngine() {
-    const raw = await docker(['info', '--format', '{{.OperatingSystem}}|{{.OSType}}|{{.KernelVersion}}']);
+    const host = await resolveDockerHost();
+    const raw = await dockerRaw(['--host', host, 'info', '--format', '{{.ID}}|{{.OperatingSystem}}|{{.OSType}}|{{.KernelVersion}}']);
     const parts = raw.split('|');
-    if (parts.length !== 3 || parts[0] !== 'Docker Desktop' || parts[1] !== 'linux' ||
-        !/microsoft-standard-wsl2/i.test(parts[2])) {
+    if (parts.length !== 4 || !parts[0] || parts[0].length > 128) {
+      throw new Error('sandbox_docker_daemon_identity_missing');
+    }
+    if (boundDockerDaemonId && parts[0] !== boundDockerDaemonId) {
+      throw new Error('sandbox_docker_daemon_identity_changed');
+    }
+    if (parts[1] !== 'Docker Desktop' || parts[2] !== 'linux' ||
+        !/microsoft-standard-wsl2/i.test(parts[3])) {
       throw new Error('docker_desktop_wsl2_engine_required');
     }
-    return { operatingSystem: parts[0], osType: parts[1], kernel: parts[2] };
+    boundDockerDaemonId = parts[0];
+    return { id: parts[0], operatingSystem: parts[1], osType: parts[2], kernel: parts[3] };
   }
   function createArgs(name, source, interactive) {
     return [
@@ -303,8 +328,8 @@ function createDockerSandboxAdapter(options = {}) {
     let name;
     let operationError;
     try {
-      await reconcileOrphanedContainers();
       const engine = await inspectEngine();
+      await reconcileOrphanedContainers();
       const image = await inspectImage();
       name = makeName('rumbo-attest');
       try {
@@ -393,15 +418,19 @@ function createDockerSandboxAdapter(options = {}) {
       if (cleanupFinished && pendingForRun.size === 0) busy = false;
     };
     try {
-      await reconcileOrphanedContainers();
       const engine = await inspectEngine();
-      if (engine.operatingSystem !== attestation.engine.operatingSystem || engine.osType !== attestation.engine.osType || engine.kernel !== attestation.engine.kernel) throw new Error('sandbox_engine_changed_after_attestation');
+      if (engine.id !== attestation.engine.id || engine.operatingSystem !== attestation.engine.operatingSystem ||
+          engine.osType !== attestation.engine.osType || engine.kernel !== attestation.engine.kernel) {
+        throw new Error('sandbox_engine_changed_after_attestation');
+      }
+      await reconcileOrphanedContainers();
       const image = await inspectImage();
       if (image.Id !== attestation.imageId) throw new Error('sandbox_image_changed_after_attestation');
       containerMayExist = true;
       await docker(createArgs(name, RUNNER_SOURCE, true));
       await inspectContainer(name, image);
       const dockerHost = await resolveDockerHost();
+      await assertDockerDaemonIdentity();
       const resultJson = await new Promise((resolve, reject) => {
         let stdoutBuffer = '';
         const stdoutDecoder = new TextDecoder('utf-8', { fatal: true });

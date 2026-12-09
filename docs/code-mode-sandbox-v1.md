@@ -19,6 +19,8 @@ The adapter uses the official Node image pinned by immutable digest:
 
 `node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694`
 
+The adapter resolves the selected local Docker endpoint once (explicit `dockerHost` option, `DOCKER_CONTEXT`, `DOCKER_HOST`, or the active Docker context) and pins it for the lifetime of the adapter. All Docker CLI operations and the attached `docker start -ai` stream use that same explicit endpoint. The adapter records the Docker Engine ID during attestation and checks it before subsequent Docker operations and before orphan reconciliation. If the endpoint becomes unreachable or the Engine ID changes, it fails closed without reconciling or deleting containers on a replacement daemon. The adapter accepts local `npipe://` and `unix://` endpoints only; it does not support TCP/remote Docker daemons.
+
 Every execution creates a new container. Before starting it, the host inspects the container configuration and rejects any mismatch. The runtime probe also verifies:
 
 - Docker Desktop Linux engine on a WSL2 kernel.
