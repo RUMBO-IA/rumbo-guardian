@@ -22,7 +22,7 @@ function containerInfo(overrides = {}) {
       Ulimits: [{ Name: 'nofile', Soft: POLICY.nofileLimit, Hard: POLICY.nofileLimit }],
       Runtime: 'runc', Privileged: false, PidMode: '', IpcMode: 'private', CgroupnsMode: 'private', PortBindings: {},
       Binds: null, Mounts: null, Devices: [], DeviceRequests: [],
-      Tmpfs: { '/tmp': POLICY.tmpfs }
+      Tmpfs: { '/tmp': POLICY.tmpfs.split(':').slice(1).join(':') }
     },
     Config: { User: POLICY.user, WorkingDir: '/tmp', Image: DEFAULT_IMAGE, Entrypoint: ['node'] },
     Mounts: [],
