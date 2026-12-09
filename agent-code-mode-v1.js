@@ -5,20 +5,22 @@ const Runtime = require('./agent-capability-runtime-v5.js');
 const { canonicalizeJcs } = require('./jcs-canonicalize-v8.js');
 const MAX_CODE_BYTES = 64 * 1024;
 const MAX_SCHEMA_BYTES = 256 * 1024;
-const SECRET_FIELD_MARKERS = Object.freeze(['password','passwd','token','secret','cookie','api_key','apikey','authorization','credential','private_key','access_key']);
+function normalizeSensitiveKey(value){return String(value).toLowerCase().replace(/[^a-z0-9]/g,'');}
+const SECRET_FIELD_MARKERS = Object.freeze(['password','passwd','token','secret','cookie','api_key','apikey','authorization','credential','private_key','access_key'].map(normalizeSensitiveKey));
 function isRecord(value){if(!value||typeof value!=='object'||Array.isArray(value))return false;const p=Object.getPrototypeOf(value);return p===Object.prototype||p===null;}
-function secretFieldPath(value,path='$',seen=new Set()){if(value===null||typeof value!=='object')return null;if(seen.has(value))return `${path}:cyclic_value`;seen.add(value);try{if(Array.isArray(value)){for(let i=0;i<value.length;i++){const f=secretFieldPath(value[i],`${path}[${i}]`,seen);if(f)return f;}return null;}for(const key of Object.keys(value)){const normalized=key.toLowerCase().replace(/[^a-z0-9_]/g,'');if(SECRET_FIELD_MARKERS.some(m=>normalized.includes(m)))return `${path}.${key}:secret_field_rejected`;const d=Object.getOwnPropertyDescriptor(value,key);if(!d||typeof d.get==='function'||typeof d.set==='function')return `${path}.${key}:accessor_property`;const f=secretFieldPath(d.value,`${path}.${key}`,seen);if(f)return f;}return null;}finally{seen.delete(value);}}
+function secretFieldPath(value,path='$',seen=new Set()){if(value===null||typeof value!=='object')return null;if(seen.has(value))return `${path}:cyclic_value`;seen.add(value);try{if(Array.isArray(value)){for(let i=0;i<value.length;i++){const f=secretFieldPath(value[i],`${path}[${i}]`,seen);if(f)return f;}return null;}for(const key of Object.keys(value)){const normalized=normalizeSensitiveKey(key);if(SECRET_FIELD_MARKERS.some(m=>normalized.includes(m)))return `${path}.${key}:secret_field_rejected`;const d=Object.getOwnPropertyDescriptor(value,key);if(!d||typeof d.get==='function'||typeof d.set==='function')return `${path}.${key}:accessor_property`;const f=secretFieldPath(d.value,`${path}.${key}`,seen);if(f)return f;}return null;}finally{seen.delete(value);}}
 function deny(stage,reason){return JSON.stringify({decision:'DENY',stage,reason,executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null});}
 
-function validateSchemaValue(value,schema,path,depth){
+function validateSchemaValue(value,schema,path,depth,options={}){
   path = path === undefined ? '$' : path;
   depth = depth === undefined ? 0 : depth;
   if(depth>64)return path+':schema_depth_exceeded';
   if(!isRecord(schema))return path+':invalid_schema';
+  if(options.allowUnconstrained===true&&Object.keys(schema).length===0)return null;
   const allowed=new Set(['type','properties','required','additionalProperties','items','enum','const','minLength','maxLength','minimum','maximum','minItems','maxItems','description','title','$schema']);
   for(const key of Object.keys(schema))if(!allowed.has(key))return path+':unsupported_schema_keyword:'+key;
   if(Object.prototype.hasOwnProperty.call(schema,'const')&&canonicalizeJcs(value)!==canonicalizeJcs(schema.const))return path+':const_mismatch';
-  if(Array.isArray(schema.enum)&&!schema.enum.some(x=>canonicalizeJcs(value)===canonicalizeJcs(x)))return path+':enum_mismatch';
+  if(Array.isArray(schema.enum)){const canonicalValue=canonicalizeJcs(value);if(!schema.enum.some(x=>canonicalValue===canonicalizeJcs(x)))return path+':enum_mismatch';}
   const type=schema.type;
   if(typeof type!=='string')return path+':explicit_type_required';
   if(type==='array'&&!isRecord(schema.items))return path+':array_items_schema_required';
@@ -29,15 +31,38 @@ function validateSchemaValue(value,schema,path,depth){
   }else if(type!==undefined)return path+':unsupported_schema_type';
   if(typeof value==='string'){if(Number.isInteger(schema.minLength)&&value.length<schema.minLength)return path+':min_length';if(Number.isInteger(schema.maxLength)&&value.length>schema.maxLength)return path+':max_length';}
   if(typeof value==='number'){if(typeof schema.minimum==='number'&&value<schema.minimum)return path+':minimum';if(typeof schema.maximum==='number'&&value>schema.maximum)return path+':maximum';}
-  if(Array.isArray(value)){if(Number.isInteger(schema.minItems)&&value.length<schema.minItems)return path+':min_items';if(Number.isInteger(schema.maxItems)&&value.length>schema.maxItems)return path+':max_items';if(schema.items!==undefined)for(let i=0;i<value.length;i++){const error=validateSchemaValue(value[i],schema.items,path+'['+i+']',depth+1);if(error)return error;}}
+  if(Array.isArray(value)){if(Number.isInteger(schema.minItems)&&value.length<schema.minItems)return path+':min_items';if(Number.isInteger(schema.maxItems)&&value.length>schema.maxItems)return path+':max_items';if(schema.items!==undefined)for(let i=0;i<value.length;i++){const error=validateSchemaValue(value[i],schema.items,path+'['+i+']',depth+1,options);if(error)return error;}}
   if(isRecord(value)){
     const properties=schema.properties===undefined?Object.create(null):schema.properties;
     if(!isRecord(properties))return path+':invalid_properties_schema';
     const required=schema.required===undefined?[]:schema.required;
     if(!Array.isArray(required)||!required.every(x=>typeof x==='string')||new Set(required).size!==required.length)return path+':invalid_required_schema';
     for(const key of required)if(!Object.prototype.hasOwnProperty.call(value,key))return path+'.'+key+':required';
-    for(const key of Object.keys(value)){if(Object.prototype.hasOwnProperty.call(properties,key)){const error=validateSchemaValue(value[key],properties[key],path+'.'+key,depth+1);if(error)return error;}else if(schema.additionalProperties===false)return path+'.'+key+':additional_property';else if(isRecord(schema.additionalProperties)){const error=validateSchemaValue(value[key],schema.additionalProperties,path+'.'+key,depth+1);if(error)return error;}}
+    for(const key of Object.keys(value)){if(Object.prototype.hasOwnProperty.call(properties,key)){const error=validateSchemaValue(value[key],properties[key],path+'.'+key,depth+1,options);if(error)return error;}else if(schema.additionalProperties===false)return path+'.'+key+':additional_property';else if(isRecord(schema.additionalProperties)){const error=validateSchemaValue(value[key],schema.additionalProperties,path+'.'+key,depth+1,options);if(error)return error;}}
   }
+  return null;
+}
+
+function validateSchemaDefinition(schema,path='$schema',depth=0,allowUnconstrained=false){
+  if(depth>64)return path+':schema_depth_exceeded';
+  if(!isRecord(schema))return path+':invalid_schema';
+  if(allowUnconstrained&&Object.keys(schema).length===0)return null;
+  const allowed=new Set(['type','properties','required','additionalProperties','items','enum','const','minLength','maxLength','minimum','maximum','minItems','maxItems','description','title','$schema']);
+  for(const key of Object.keys(schema))if(!allowed.has(key))return path+':unsupported_schema_keyword:'+key;
+  const supportedTypes=new Set(['object','array','string','number','integer','boolean','null']);
+  if(!supportedTypes.has(schema.type))return path+':unsupported_or_missing_schema_type';
+  if(schema.type==='object'){
+    if(schema.properties!==undefined&&!isRecord(schema.properties))return path+':invalid_properties_schema';
+    if(schema.required!==undefined&&(!Array.isArray(schema.required)||!schema.required.every(x=>typeof x==='string')||new Set(schema.required).size!==schema.required.length))return path+':invalid_required_schema';
+    if(schema.required&&schema.properties)for(const key of schema.required)if(!Object.prototype.hasOwnProperty.call(schema.properties,key))return path+'.'+key+':required_property_not_declared';
+    if(schema.additionalProperties!==undefined&&typeof schema.additionalProperties!=='boolean'&&!isRecord(schema.additionalProperties))return path+':invalid_additional_properties_schema';
+    if(schema.properties)for(const [key,child] of Object.entries(schema.properties)){const error=validateSchemaDefinition(child,path+'.properties.'+key,depth+1,allowUnconstrained);if(error)return error;}
+    if(isRecord(schema.additionalProperties)){const error=validateSchemaDefinition(schema.additionalProperties,path+'.additionalProperties',depth+1,allowUnconstrained);if(error)return error;}
+  }
+  if(schema.type==='array'){
+    if(!isRecord(schema.items))return path+':array_items_schema_required';
+    const error=validateSchemaDefinition(schema.items,path+'.items',depth+1,allowUnconstrained);if(error)return error;
+  }else if(schema.items!==undefined)return path+':items_only_valid_for_array';
   return null;
 }
 function createCatalog(dispatcher,toolCatalog){
@@ -57,8 +82,11 @@ function createCatalog(dispatcher,toolCatalog){
     if(item.annotations!==undefined&&!isRecord(item.annotations))throw new Error('tool_annotations_invalid');
     if(!Object.prototype.hasOwnProperty.call(item,'inputSchema')||!isRecord(item.inputSchema))throw new Error('tool_input_schema_required');
     if(item.inputSchema.type!=='object')throw new Error('tool_input_schema_must_be_object');
+    const inputSchemaError=validateSchemaDefinition(item.inputSchema,'$inputSchema');
+    if(inputSchemaError)throw new Error('tool_input_schema_invalid:'+inputSchemaError);
     if(!isRecord(item.inputSchema.properties)||(item.inputSchema.additionalProperties!==false&&!isRecord(item.inputSchema.additionalProperties)))throw new Error('tool_input_schema_must_be_closed');
     if(item.outputSchema!==undefined&&!isRecord(item.outputSchema))throw new Error('tool_output_schema_invalid');
+    if(item.outputSchema!==undefined){const outputSchemaError=validateSchemaDefinition(item.outputSchema,'$outputSchema',0,true);if(outputSchemaError)throw new Error('tool_output_schema_invalid:'+outputSchemaError);}
     const registeredTool=registeredByName.get(item.name);
     if(!registeredTool)throw new Error('catalog_tool_not_registered');
     if(registeredTool.effect!==item.effect)throw new Error('catalog_effect_mismatch');
@@ -74,5 +102,5 @@ function createCatalog(dispatcher,toolCatalog){
   for(const name of registeredByName.keys())if(!catalog.has(name))throw new Error('tool_schema_missing');
   return catalog;
 }
-function createCodeModeRuntime(options={}){const catalog=createCatalog(options.dispatcher,options.toolCatalog);const describeToolJson=async raw=>{let req;try{req=Runtime.parseJsonWire(raw,'tool_description_request');}catch(e){return deny('tool_description_wire_validation',String(e.message||e));}if(!isRecord(req)||Object.keys(req).length!==1||typeof req.name!=='string'||!req.name)return deny('tool_description_validation','tool_name_required');const d=catalog.get(req.name);if(!d)return deny('tool_description_lookup','unknown_tool');return JSON.stringify({decision:'ALLOW',stage:'tool_description',metadataTrust:'UNTRUSTED_SCHEMA_METADATA',tool:Runtime.cloneData(d)});};const base=options.sandboxAdapter;const adapter=base?{id:base.id,attest:input=>base.attest(input),run:input=>{const caps=input.capabilities;const wrapped=Object.freeze({...caps,describeToolJson,invokeToolJson:async raw=>{let proposal;try{proposal=Runtime.parseJsonWire(raw,'tool_proposal');}catch(e){return deny('tool_wire_validation',String(e.message||e));}if(!isRecord(proposal))return deny('tool_wire_validation','tool_proposal_must_be_object');const secret=secretFieldPath(proposal.input);if(secret)return deny('tool_input_secret_guard',secret);const descriptor=catalog.get(proposal.tool);if(!descriptor)return deny('tool_wire_validation','unknown_tool');const schemaError=validateSchemaValue(proposal.input,descriptor.inputSchema,'$input');if(schemaError)return deny('tool_input_schema_validation',schemaError);return caps.invokeToolJson(raw);}});return base.run({...input,capabilities:wrapped});}}:null;const runtime=Runtime.createCapabilityRuntime({dispatcher:options.dispatcher,sandboxAdapter:adapter,trustedSandboxAdapterIds:options.trustedSandboxAdapterIds,verifySandboxAttestation:options.verifySandboxAttestation});return Object.freeze({async runCode(req={}){try{Runtime.assertDataOnly(req);}catch(e){return{decision:'DENY',stage:'code_request_validation',reason:String(e.message||e),executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};}if(!isRecord(req)||req.language!=='javascript')return{decision:'DENY',stage:'code_request_validation',reason:'unsupported_language',executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};if(typeof req.code!=='string'||!req.code.trim())return{decision:'DENY',stage:'code_request_validation',reason:'code_required',executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};if(Buffer.byteLength(req.code,'utf8')>MAX_CODE_BYTES)return{decision:'DENY',stage:'code_request_validation',reason:'code_too_large',executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};return runtime.runUntrustedCode({language:'javascript',code:req.code});},dispatchProposal:runtime.dispatchProposal,policyVersion:'RUMBO_CODE_MODE_V1',catalogSize:catalog.size});}
+function createCodeModeRuntime(options={}){const catalog=createCatalog(options.dispatcher,options.toolCatalog);const describeToolJson=async raw=>{let req;try{req=Runtime.parseJsonWire(raw,'tool_description_request');}catch(e){return deny('tool_description_wire_validation',String(e.message||e));}if(!isRecord(req)||Object.keys(req).length!==1||typeof req.name!=='string'||!req.name)return deny('tool_description_validation','tool_name_required');const d=catalog.get(req.name);if(!d)return deny('tool_description_lookup','unknown_tool');return JSON.stringify({decision:'ALLOW',stage:'tool_description',metadataTrust:'UNTRUSTED_SCHEMA_METADATA',tool:Runtime.cloneData(d)});};const base=options.sandboxAdapter;const adapter=base?{id:base.id,attest:input=>base.attest(input),run:input=>{const caps=input.capabilities;const wrapped=Object.freeze({...caps,describeToolJson,invokeToolJson:async raw=>{let proposal;try{proposal=Runtime.parseJsonWire(raw,'tool_proposal');}catch(e){return deny('tool_wire_validation',String(e.message||e));}if(!isRecord(proposal))return deny('tool_wire_validation','tool_proposal_must_be_object');const secret=secretFieldPath(proposal.input);if(secret)return deny('tool_input_secret_guard',secret);const descriptor=catalog.get(proposal.tool);if(!descriptor)return deny('tool_wire_validation','unknown_tool');const schemaError=validateSchemaValue(proposal.input,descriptor.inputSchema,'$input');if(schemaError)return deny('tool_input_schema_validation',schemaError);return caps.invokeToolJson(raw);}});return base.run({...input,capabilities:wrapped});}}:null;const runtime=Runtime.createCapabilityRuntime({dispatcher:options.dispatcher,sandboxAdapter:adapter,trustedSandboxAdapterIds:options.trustedSandboxAdapterIds,verifySandboxAttestation:options.verifySandboxAttestation});const dispatchProposal=async proposal=>{if(!isRecord(proposal))return{decision:'DENY',stage:'proposal_validation',reason:'proposal_must_be_object',executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null};try{Runtime.assertDataOnly(proposal);}catch(e){return{decision:'DENY',stage:'proposal_validation',reason:String(e.message||e),executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null};}const descriptor=typeof proposal.tool==='string'?catalog.get(proposal.tool):null;if(!descriptor)return runtime.dispatchProposal(proposal);const secret=secretFieldPath(proposal.input);if(secret)return{decision:'DENY',stage:'tool_input_secret_guard',reason:secret,executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null};const schemaError=validateSchemaValue(proposal.input,descriptor.inputSchema,'$input');if(schemaError)return{decision:'DENY',stage:'tool_input_schema_validation',reason:schemaError,executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null};return runtime.dispatchProposal(proposal);};return Object.freeze({async runCode(req={}){try{Runtime.assertDataOnly(req);}catch(e){return{decision:'DENY',stage:'code_request_validation',reason:String(e.message||e),executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};}if(!isRecord(req)||req.language!=='javascript')return{decision:'DENY',stage:'code_request_validation',reason:'unsupported_language',executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};if(typeof req.code!=='string'||!req.code.trim())return{decision:'DENY',stage:'code_request_validation',reason:'code_required',executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};if(Buffer.byteLength(req.code,'utf8')>MAX_CODE_BYTES)return{decision:'DENY',stage:'code_request_validation',reason:'code_too_large',executed:false,executionOutcome:'NOT_ATTEMPTED',toolCalls:[]};return runtime.runUntrustedCode({language:'javascript',code:req.code});},dispatchProposal,policyVersion:'RUMBO_CODE_MODE_V1',catalogSize:catalog.size});}
 module.exports={MAX_CODE_BYTES,MAX_SCHEMA_BYTES,validateSchemaValue,createCodeModeRuntime};
