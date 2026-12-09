@@ -43,12 +43,12 @@ function fakeExecFile(options = {}) {
       const nameIndex = args.indexOf('--name');
       if (nameIndex >= 0) containers.add(args[nameIndex + 1]);
       stdout = 'fake-container-id';
-    } else if (args[0] === 'ps' && args[1] === '-aq') {
+    } else if (args[0] === 'ps' && args[1] === '-a') {
       const filterIndex = args.indexOf('--filter');
       const filter = filterIndex >= 0 ? args[filterIndex + 1] : '';
       const match = /^name=\^\/(.+)\$/.exec(filter);
       const selected = match ? [...containers].filter(name => new RegExp(match[1]).test('/' + name)) : [...containers];
-      stdout = selected.map(name => 'fake-' + name).join('\n');
+      stdout = selected.join('\n');
     } else if (args[0] === 'inspect') {
       let info = containerInfo();
       if (options.bindMount) info.Mounts = [{ Type: 'bind', Source: 'C:/Users', Destination: '/host' }];
@@ -133,6 +133,8 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     assert.ok(create.args.includes('--cap-drop') && create.args.includes('ALL'));
     assert.ok(create.args.includes('--security-opt') && create.args.includes('no-new-privileges'));
     assert.ok(create.args.includes('--pull=never'));
+    assert.ok(create.args.includes('--label') && create.args.includes('org.rumbo.guardian.code-mode.managed=true'));
+    assert.ok(create.args.includes('org.rumbo.guardian.code-mode.adapter=' + adapter.id));
     const logDriverIndex = create.args.indexOf('--log-driver');
     assert.notEqual(logDriverIndex, -1);
     assert.equal(create.args[logDriverIndex + 1], 'none');
