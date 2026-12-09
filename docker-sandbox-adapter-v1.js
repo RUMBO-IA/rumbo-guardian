@@ -292,7 +292,7 @@ function createDockerSandboxAdapter(options = {}) {
   }
 
   async function run({ requestJson, nonce, attestation, capabilities } = {}) {
-    if (busy) throw new Error('sandbox_concurrency_limit');
+    if (busy || attestationBusy) throw new Error('sandbox_concurrency_limit');
     if (!verifyAttestation(attestation, { adapterId, nonce }) ||
         !capabilities || typeof capabilities.invokeToolJson !== 'function' ||
         typeof capabilities.describeToolJson !== 'function' || typeof capabilities.toolsJson !== 'string') {
@@ -420,6 +420,7 @@ function createDockerSandboxAdapter(options = {}) {
         };
         try {
           child = spawn(dockerPath, ['start', '-ai', name], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+          child.stdin.on('error', error => abort(new Error('sandbox_stdin_error:' + String(error && error.message || error))));
           child.stdout.on('data', chunk => {
             if (failure || finished) return;
             stdoutBytes += chunk.length;
