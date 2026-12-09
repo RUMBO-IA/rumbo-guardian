@@ -19,6 +19,7 @@ const POLICY = Object.freeze({
   nanoCpus: 500000000,
   shmBytes: 16777216,
   nofileLimit: 128,
+  loggingDriver: 'none',
   tmpfs: '/tmp:rw,noexec,nosuid,nodev,size=16m,uid=65532,gid=65532',
   workdir: '/tmp',
   maxCodeBytes: 65536,
@@ -132,6 +133,7 @@ function createDockerSandboxAdapter(options = {}) {
       ...(interactive ? ['--interactive'] : []),
       '--pull=never',
       '--name', name,
+      '--log-driver', POLICY.loggingDriver,
       '--network', 'none',
       '--read-only',
       '--cap-drop', 'ALL',
@@ -161,6 +163,8 @@ function createDockerSandboxAdapter(options = {}) {
     const tmpfs = hc.Tmpfs && hc.Tmpfs['/tmp'];
     const tmpfsOptions = typeof tmpfs === 'string' ? tmpfs.split(',') : [];
     const securityOptions = Array.isArray(hc.SecurityOpt) ? hc.SecurityOpt : [];
+    const logConfig = hc.LogConfig || {};
+    const logOptions = logConfig.Config || {};
     const imageEnv = image.Config && Array.isArray(image.Config.Env) ? image.Config.Env : null;
     const containerEnv = Array.isArray(cfg.Env) ? cfg.Env : null;
     const envMatchesImage = imageEnv !== null && containerEnv !== null &&
@@ -168,6 +172,7 @@ function createDockerSandboxAdapter(options = {}) {
     const proxyEnvironmentPresent = containerEnv !== null &&
       containerEnv.some(entry => /^(?:http|https|all|no|ftp)_proxy=/i.test(String(entry)));
     const valid = info.Image === image.Id && envMatchesImage && !proxyEnvironmentPresent &&
+      logConfig.Type === POLICY.loggingDriver && isRecord(logOptions) && Object.keys(logOptions).length === 0 &&
       hc.NetworkMode === 'none' &&
       hc.ReadonlyRootfs === true &&
       Array.isArray(hc.CapDrop) && hc.CapDrop.includes('ALL') &&
