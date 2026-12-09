@@ -1,8 +1,13 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { DEFAULT_IMAGE, POLICY, createDockerSandboxAdapter } = require('../docker-sandbox-adapter-v1.js');
+
+const inheritedDockerEnvironment = new Map(['DOCKER_HOST', 'DOCKER_CONTEXT'].map(name => [name, process.env[name]]));
+for (const name of inheritedDockerEnvironment.keys()) delete process.env[name];
 
 const image = { Id: 'sha256:rumbo-image-config', RepoDigests: [DEFAULT_IMAGE], Os: 'linux', Architecture: 'amd64', Config: { Env: [] } };
 const probe = {
@@ -33,14 +38,21 @@ function containerInfo(overrides = {}) {
 function fakeExecFile(options = {}) {
   const calls = [];
   const containers = new Set(options.initialContainers || []);
+  const inspectedEnvs = new Map();
+  const proxyEnvByContainer = new Map();
   const execFile = (file, rawArgs, opts, callback) => {
     let host = null;
+    let dockerConfig = null;
     let args = [...rawArgs];
+    if (args[0] === '--config') {
+      dockerConfig = args[1];
+      args = args.slice(2);
+    }
     if (args[0] === '--host') {
       host = args[1];
       args = args.slice(2);
     }
-    calls.push({ file, args: [...args], rawArgs: [...rawArgs], dockerHost: host });
+    calls.push({ file, args: [...args], rawArgs: [...rawArgs], dockerHost: host, dockerConfig });
     let stdout = '';
     let error = null;
     if (args[0] === 'context' && args[1] === 'show') stdout = options.contextName || 'desktop-linux';
@@ -55,7 +67,17 @@ function fakeExecFile(options = {}) {
       else stdout = engine;
     } else if (args[0] === 'create') {
       const nameIndex = args.indexOf('--name');
-      if (nameIndex >= 0) containers.add(args[nameIndex + 1]);
+      if (nameIndex >= 0) {
+        const name = args[nameIndex + 1];
+        containers.add(name);
+        let cliConfig = null;
+        try { cliConfig = dockerConfig ? JSON.parse(fs.readFileSync(path.join(dockerConfig, 'config.json'), 'utf8')) : null; } catch {}
+        const hasIsolatedProxyFreeConfig = Boolean(dockerConfig && cliConfig &&
+          !Object.prototype.hasOwnProperty.call(cliConfig, 'proxies'));
+        if (options.proxyConfig && !hasIsolatedProxyFreeConfig) {
+          proxyEnvByContainer.set(name, 'HTTPS_PROXY=' + options.proxyConfig);
+        }
+      }
       stdout = 'fake-container-id';
     } else if (args[0] === 'ps' && args[1] === '-a') {
       const filterIndex = args.indexOf('--filter');
@@ -67,6 +89,8 @@ function fakeExecFile(options = {}) {
       let info = containerInfo();
       if (options.bindMount) info.Mounts = [{ Type: 'bind', Source: 'C:/Users', Destination: '/host' }];
       if (options.proxyEnv) info.Config.Env = [...image.Config.Env, 'HTTPS_PROXY=http://user:pass@proxy.invalid:8080'];
+      else if (proxyEnvByContainer.has(args[1])) info.Config.Env = [...image.Config.Env, proxyEnvByContainer.get(args[1])];
+      inspectedEnvs.set(args[1], [...info.Config.Env]);
       if (options.policyMismatch) info.HostConfig.NetworkMode = 'bridge';
       if (options.hostPid) info.HostConfig.PidMode = 'host';
       if (options.logDriver) info.HostConfig.LogConfig.Type = options.logDriver;
@@ -81,6 +105,7 @@ function fakeExecFile(options = {}) {
   };
   execFile.calls = calls;
   execFile.options = options;
+  execFile.inspectedEnvs = inspectedEnvs;
   return execFile;
 }
 function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
@@ -184,6 +209,48 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   }
 
   {
+    const previousHost = process.env.DOCKER_HOST;
+    const previousContext = process.env.DOCKER_CONTEXT;
+    try {
+      process.env.DOCKER_HOST = 'unix:///ignored-docker-host.sock';
+      process.env.DOCKER_CONTEXT = 'rumbo-context-precedence-test';
+      const execFile = fakeExecFile({ contextHost: 'unix:///context-selected.sock' });
+      const { adapter } = createDockerSandboxAdapter({ execFile });
+      await adapter.attest({ nonce: 'c'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+      const daemonCalls = execFile.calls.filter(call => call.dockerHost !== null);
+      assert.ok(daemonCalls.length > 0);
+      assert.ok(daemonCalls.every(call => call.dockerHost === 'unix:///context-selected.sock'));
+    } finally {
+      if (previousHost === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = previousHost;
+      if (previousContext === undefined) delete process.env.DOCKER_CONTEXT;
+      else process.env.DOCKER_CONTEXT = previousContext;
+    }
+    ok();
+  }
+
+  {
+    const previousHost = process.env.DOCKER_HOST;
+    const previousContext = process.env.DOCKER_CONTEXT;
+    try {
+      process.env.DOCKER_HOST = 'unix:///environment-selected.sock';
+      delete process.env.DOCKER_CONTEXT;
+      const execFile = fakeExecFile({ contextHost: 'unix:///context-not-selected.sock' });
+      const { adapter } = createDockerSandboxAdapter({ execFile });
+      await adapter.attest({ nonce: 'd'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+      const daemonCalls = execFile.calls.filter(call => call.dockerHost !== null);
+      assert.ok(daemonCalls.length > 0);
+      assert.ok(daemonCalls.every(call => call.dockerHost === 'unix:///environment-selected.sock'));
+    } finally {
+      if (previousHost === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = previousHost;
+      if (previousContext === undefined) delete process.env.DOCKER_CONTEXT;
+      else process.env.DOCKER_CONTEXT = previousContext;
+    }
+    ok();
+  }
+
+  {
     for (const contextHost of [
       'npipe:////remote-host/pipe/docker_engine',
       'unix://remote-host/var/run/docker.sock',
@@ -262,6 +329,25 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   }
 
   {
+    const execFile = fakeExecFile({ proxyConfig: 'http://proxy.invalid:8080' });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await adapter.attest({ nonce: 'a'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    const createCall = execFile.calls.filter(call => call.args[0] === 'create').at(-1);
+    assert.ok(createCall.dockerConfig, 'container creation must use the isolated Docker CLI config');
+    const cliConfig = JSON.parse(fs.readFileSync(path.join(createCall.dockerConfig, 'config.json'), 'utf8'));
+    assert.deepEqual(cliConfig, { auths: {} });
+    assert.equal(Object.prototype.hasOwnProperty.call(cliConfig, 'proxies'), false);
+    const containerName = createCall.args[createCall.args.indexOf('--name') + 1];
+    assert.deepEqual(execFile.inspectedEnvs.get(containerName), image.Config.Env,
+      'the host Docker CLI proxy config must not be injected into the container environment');
+    const daemonCalls = execFile.calls.filter(call => !['context'].includes(call.args[0]));
+    assert.ok(daemonCalls.length > 0);
+    assert.ok(daemonCalls.every(call => call.dockerConfig === createCall.dockerConfig),
+      'all Docker daemon operations must use the same isolated CLI config');
+    ok();
+  }
+
+  {
     const execFile = fakeExecFile({ proxyEnv: true });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await assert.rejects(adapter.attest({ nonce: 'a'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
@@ -317,8 +403,15 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     assert.equal(JSON.parse(parsed.mediatedReply).decision, 'ALLOW');
     assert.equal(calls, 1);
     assert.equal(spawn.calls.length, 1);
-    assert.deepEqual(spawn.calls[0].args.slice(0, 4), ['--host', 'npipe:////./pipe/dockerDesktopLinuxEngine', 'start', '-ai']);
-    const executionContainer = spawn.calls[0].args[4];
+    const spawnArgs = spawn.calls[0].args;
+    assert.equal(spawnArgs[0], '--config');
+    assert.equal(spawnArgs[2], '--host');
+    assert.equal(spawnArgs[3], 'npipe:////./pipe/dockerDesktopLinuxEngine');
+    assert.equal(spawnArgs[4], 'start');
+    assert.equal(spawnArgs[5], '-ai');
+    const executionContainer = spawnArgs[6];
+    const executionCreate = execFile.calls.filter(call => call.args[0] === 'create').at(-1);
+    assert.equal(spawnArgs[1], executionCreate.dockerConfig);
     assert.ok(execFile.calls.some(x => x.args[0] === 'rm' && x.args[1] === '-f' && x.args[2] === executionContainer));
     ok();
   }
@@ -576,6 +669,13 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 26);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/26 PASS');
-})().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+  assert.equal(passed, 29);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/29 PASS');
+})()
+  .catch(error => { console.error(error.stack || error); process.exitCode = 1; })
+  .finally(() => {
+    for (const [name, value] of inheritedDockerEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });

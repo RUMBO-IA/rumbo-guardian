@@ -2,6 +2,9 @@
 const crypto = require('node:crypto');
 const { execFile: nodeExecFile, spawn: nodeSpawn } = require('node:child_process');
 const { promisify, TextDecoder } = require('node:util');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const DEFAULT_IMAGE = 'node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694';
 const PROFILE = 'RUMBO_DOCKER_DESKTOP_WSL2_V1';
@@ -70,6 +73,22 @@ function makeName(prefix) {
 function parseJson(text, label) {
   try { return JSON.parse(text); } catch (error) { throw new Error(label + '_invalid_json:' + String(error.message || error)); }
 }
+// Keep Docker's context lookup read-only, but never use the operator's credential/proxy config for daemon operations.
+let isolatedDockerConfigDir;
+function getIsolatedDockerConfigDir() {
+  if (isolatedDockerConfigDir) return isolatedDockerConfigDir;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rumbo-docker-cli-'));
+  fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify({ auths: {} }) + '\n', {
+    encoding: 'utf8',
+    flag: 'wx',
+    mode: 0o600
+  });
+  isolatedDockerConfigDir = directory;
+  process.once('exit', () => {
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch {}
+  });
+  return isolatedDockerConfigDir;
+}
 function createDockerSandboxAdapter(options = {}) {
   const dockerPath = options.dockerPath || (process.platform === 'win32' ? 'docker.exe' : 'docker');
   const imageRef = options.imageRef || DEFAULT_IMAGE;
@@ -78,6 +97,8 @@ function createDockerSandboxAdapter(options = {}) {
   const execFile = options.execFile || nodeExecFile;
   const spawn = options.spawn || nodeSpawn;
   const execFileAsync = promisify(execFile);
+  const dockerConfigDir = getIsolatedDockerConfigDir();
+  const withIsolatedDockerConfig = args => ['--config', dockerConfigDir, ...args];
   if (typeof imageRef !== 'string' || !/^node@sha256:[a-f0-9]{64}$/.test(imageRef)) {
     throw new Error('sandbox_image_must_be_pinned_by_digest');
   }
@@ -142,7 +163,7 @@ function createDockerSandboxAdapter(options = {}) {
     const host = await resolveDockerHost();
     let currentId;
     try {
-      currentId = await dockerRaw(['--host', host, 'info', '--format', '{{.ID}}']);
+      currentId = await dockerRaw(withIsolatedDockerConfig(['--host', host, 'info', '--format', '{{.ID}}']));
     } catch (cause) {
       const error = new Error('sandbox_docker_daemon_identity_unavailable');
       error.cause = cause;
@@ -155,7 +176,7 @@ function createDockerSandboxAdapter(options = {}) {
   async function docker(args, timeout = 8000) {
     const host = await resolveDockerHost();
     await assertDockerDaemonIdentity();
-    return dockerRaw(['--host', host, ...args], timeout);
+    return dockerRaw(withIsolatedDockerConfig(['--host', host, ...args]), timeout);
   }
   async function removeContainer(name, timeout = 5000) {
     let lastError;
@@ -217,7 +238,7 @@ function createDockerSandboxAdapter(options = {}) {
   }
   async function inspectEngine() {
     const host = await resolveDockerHost();
-    const raw = await dockerRaw(['--host', host, 'info', '--format', '{{.ID}}|{{.OperatingSystem}}|{{.OSType}}|{{.KernelVersion}}']);
+    const raw = await dockerRaw(withIsolatedDockerConfig(['--host', host, 'info', '--format', '{{.ID}}|{{.OperatingSystem}}|{{.OSType}}|{{.KernelVersion}}']));
     const parts = raw.split('|');
     if (parts.length !== 4 || !parts[0] || parts[0].length > 128) {
       throw new Error('sandbox_docker_daemon_identity_missing');
@@ -540,7 +561,7 @@ function createDockerSandboxAdapter(options = {}) {
           throw new Error('sandbox_protocol_message_unknown');
         };
         try {
-          child = spawn(dockerPath, ['--host', dockerHost, 'start', '-ai', name], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+          child = spawn(dockerPath, withIsolatedDockerConfig(['--host', dockerHost, 'start', '-ai', name]), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
           child.stdin.on('error', error => abort(new Error('sandbox_stdin_error:' + String(error && error.message || error))));
           child.stdout.on('data', chunk => {
             if (failure || finished) return;
