@@ -105,7 +105,7 @@ function createDockerSandboxAdapter(options = {}) {
     let host = typeof options.dockerHost === 'string' ? options.dockerHost.trim() : '';
     if (!host && process.env.DOCKER_CONTEXT) {
       const contextName = process.env.DOCKER_CONTEXT.trim();
-      if (!contextName || contextName.includes('\\r') || contextName.includes('\\n')) throw new Error('sandbox_docker_context_invalid');
+      if (!contextName || contextName.includes(String.fromCharCode(13)) || contextName.includes(String.fromCharCode(10))) throw new Error('sandbox_docker_context_invalid');
       const contexts = parseJson(await dockerRaw(['context', 'inspect', contextName]), 'docker_context_inspect');
       if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
       host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
@@ -113,13 +113,13 @@ function createDockerSandboxAdapter(options = {}) {
       host = process.env.DOCKER_HOST.trim();
     } else if (!host) {
       const contextName = await dockerRaw(['context', 'show']);
-      if (!contextName || /[\\r\\n]/.test(contextName)) throw new Error('sandbox_docker_context_invalid');
+      if (!contextName || contextName.includes(String.fromCharCode(13)) || contextName.includes(String.fromCharCode(10))) throw new Error('sandbox_docker_context_invalid');
       const contexts = parseJson(await dockerRaw(['context', 'inspect', contextName]), 'docker_context_inspect');
       if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
       host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
     }
     const hostScheme = typeof host === 'string' ? host.slice(0, host.indexOf(':')).toLowerCase() : '';
-    if (typeof host !== 'string' || host.length > 512 || host.includes('\\r') || host.includes('\\n') ||
+    if (typeof host !== 'string' || host.length > 512 || host.includes(String.fromCharCode(13)) || host.includes(String.fromCharCode(10)) ||
         !['npipe', 'unix'].includes(hostScheme) || !host.startsWith(hostScheme + '://')) {
       throw new Error('sandbox_docker_endpoint_unsupported');
     }
