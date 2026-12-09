@@ -105,7 +105,7 @@ function createDockerSandboxAdapter(options = {}) {
     let host = typeof options.dockerHost === 'string' ? options.dockerHost.trim() : '';
     if (!host && process.env.DOCKER_CONTEXT) {
       const contextName = process.env.DOCKER_CONTEXT.trim();
-      if (!contextName || /[\\r\\n]/.test(contextName)) throw new Error('sandbox_docker_context_invalid');
+      if (!contextName || contextName.includes('\\r') || contextName.includes('\\n')) throw new Error('sandbox_docker_context_invalid');
       const contexts = parseJson(await dockerRaw(['context', 'inspect', contextName]), 'docker_context_inspect');
       if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
       host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
@@ -118,8 +118,9 @@ function createDockerSandboxAdapter(options = {}) {
       if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
       host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
     }
-    if (typeof host !== 'string' || host.length > 512 || /[\\r\\n]/.test(host) ||
-        !/^(?:npipe|unix):\\/\\//i.test(host)) {
+    const hostScheme = typeof host === 'string' ? host.slice(0, host.indexOf(':')).toLowerCase() : '';
+    if (typeof host !== 'string' || host.length > 512 || host.includes('\\r') || host.includes('\\n') ||
+        !['npipe', 'unix'].includes(hostScheme) || !host.startsWith(hostScheme + '://')) {
       throw new Error('sandbox_docker_endpoint_unsupported');
     }
     pinnedDockerHost = host;
