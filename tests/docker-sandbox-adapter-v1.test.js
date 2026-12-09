@@ -20,7 +20,7 @@ function containerInfo(overrides = {}) {
       Memory: POLICY.memoryBytes, MemorySwap: POLICY.memorySwapBytes,
       NanoCpus: POLICY.nanoCpus, ShmSize: POLICY.shmBytes,
       Ulimits: [{ Name: 'nofile', Soft: POLICY.nofileLimit, Hard: POLICY.nofileLimit }],
-      Runtime: 'runc', Privileged: false, PidMode: '', IpcMode: 'private',
+      Runtime: 'runc', Privileged: false, PidMode: '', IpcMode: 'private', CgroupnsMode: 'private', PortBindings: {},
       Binds: null, Mounts: null, Devices: [], DeviceRequests: [],
       Tmpfs: { '/tmp': POLICY.tmpfs }
     },
@@ -42,6 +42,7 @@ function fakeExecFile(options = {}) {
       let info = containerInfo();
       if (options.bindMount) info.Mounts = [{ Type: 'bind', Source: 'C:/Users', Destination: '/host' }];
       if (options.policyMismatch) info.HostConfig.NetworkMode = 'bridge';
+      if (options.hostPid) info.HostConfig.PidMode = 'host';
       stdout = JSON.stringify([info]);
     } else if (args[0] === 'start') stdout = JSON.stringify(options.probe || probe);
     else if (args[0] === 'rm' || args[0] === 'kill') stdout = args[1] || '';
@@ -51,7 +52,7 @@ function fakeExecFile(options = {}) {
   execFile.calls = calls;
   return execFile;
 }
-function fakeSpawn(rpcCount = 1) {
+function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   const calls = [];
   const spawn = (file, args, opts) => {
     calls.push({ file, args: [...args], opts });
@@ -74,7 +75,7 @@ function fakeSpawn(rpcCount = 1) {
         if (!booted) {
           booted = true;
           assert.equal(msg.request.language, 'javascript');
-          for (let id = 1; id <= rpcCount; id++) child.stdout.write(JSON.stringify({ type: 'rpc', id, method: 'invokeToolJson', arg: '{"tool":"mcp.echo"}' }) + '\n');
+          for (let id = 1; id <= rpcCount; id++) child.stdout.write(JSON.stringify({ type: 'rpc', id, method: 'invokeToolJson', arg: rpcArg }) + '\n');
         } else if (msg.type === 'rpc_result') {
           responseCount += 1;
           if (responseCount === rpcCount) {
@@ -140,6 +141,13 @@ function fakeSpawn(rpcCount = 1) {
   }
 
   {
+    const execFile = fakeExecFile({ hostPid: true });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await assert.rejects(adapter.attest({ nonce: '9'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
+    ok();
+  }
+
+  {
     const execFile = fakeExecFile({ probe: { ...probe, seccomp: '0' } });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await assert.rejects(adapter.attest({ nonce: 'f'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /runtime_probe_failed/);
@@ -190,6 +198,36 @@ function fakeSpawn(rpcCount = 1) {
 
   {
     const execFile = fakeExecFile();
+    const spawn = fakeSpawn(1, 'x'.repeat(POLICY.maxRpcFrameBytes + 1));
+    const { adapter } = createDockerSandboxAdapter({ execFile, spawn });
+    const nonce = '4'.repeat(64);
+    const att = await adapter.attest({ nonce, profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    let calls = 0;
+    await assert.rejects(adapter.run({
+      requestJson: JSON.stringify({ language: 'javascript', code: 'return 1;' }), nonce, attestation: att,
+      capabilities: { toolsJson: '[]', describeToolJson: async () => '{}', invokeToolJson: async () => { calls += 1; return '{}'; } }
+    }), /sandbox_rpc_frame_limit/);
+    assert.equal(calls, 0);
+    ok();
+  }
+
+  {
+    const execFile = fakeExecFile();
+    const spawn = fakeSpawn(1);
+    const { adapter } = createDockerSandboxAdapter({ execFile, spawn });
+    const nonce = '5'.repeat(64);
+    const att = await adapter.attest({ nonce, profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    let calls = 0;
+    await assert.rejects(adapter.run({
+      requestJson: JSON.stringify({ language: 'javascript', code: 'return 1;' }), nonce, attestation: att,
+      capabilities: { toolsJson: '[]', describeToolJson: async () => '{}', invokeToolJson: async () => { calls += 1; return 'x'.repeat(POLICY.maxRpcResponseBytes + 1); } }
+    }), /sandbox_rpc_response_limit/);
+    assert.equal(calls, 1);
+    ok();
+  }
+
+  {
+    const execFile = fakeExecFile();
     const { adapter, verifyAttestation } = createDockerSandboxAdapter({ execFile });
     const nonce = '2'.repeat(64);
     const att = await adapter.attest({ nonce, profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
@@ -198,6 +236,6 @@ function fakeSpawn(rpcCount = 1) {
     ok();
   }
 
-  assert.equal(passed, 9);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/9 PASS');
+  assert.equal(passed, 12);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/12 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
