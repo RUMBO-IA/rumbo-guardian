@@ -26,7 +26,7 @@ Every execution creates a new container. Before starting it, the host inspects t
 - Read-only container root filesystem and a bounded `/tmp` tmpfs mounted `noexec,nosuid,nodev`.
 - Non-root UID/GID `65532:65532`.
 - All Linux capabilities dropped; `no-new-privileges` enabled.
-- Docker's default seccomp filter is active (`Seccomp: 2)).
+- A seccomp filter is active (`Seccomp: 2`). The exact filter ruleset is not fingerprinted by this adapter.
 - Private PID namespace, no host bind mounts, no devices, no Docker socket.
 - Bounded memory, CPU, process count, shared memory, open files, execution time, and output size.
 
@@ -53,7 +53,7 @@ This is **host-side integrity evidence**, not hardware attestation, a remote att
 
 - Containers share the WSL2 Linux kernel. This is not gVisor, Kata Containers, or a separate VM per execution; kernel vulnerabilities remain in scope.
 - The adapter does not rely on AppArmor because an enforcing AppArmor profile was not established in the inspected environment.
-- Seccomp, capability dropping, read-only root, no network, no mounts, and WSL2 VM separation provide defense in depth, not a mathematical guarantee against kernel escape.
+- Seccomp filter presence, capability dropping, read-only root, no network, no mounts, and WSL2 VM separation provide defense in depth, not a mathematical guarantee against kernel escape. The adapter verifies that seccomp is active, but does not attest the exact filter ruleset.
 - The local integration test exercises Guardian's existing `analyze_url`, `explain_signal`, and `verify_ledger` MCP tools through the real `tools/call` handler, inside the Docker sandbox. It does not call live providers or use credentials, and does not prove compatibility with every external MCP server.
 - The application must supply a complete, trusted tool catalog whose names and effects exactly match the dispatcher. Missing or mismatched definitions fail at construction.
 - Do not pass secrets in generated code or tool arguments. Credentials must remain in host-side connectors and dispatcher implementations.
