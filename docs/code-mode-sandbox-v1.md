@@ -46,7 +46,7 @@ Tool argument schemas must be explicit top-level object schemas with unknown top
 
 ## Cleanup and quarantine
 
-Every probe and execution container is labelled `org.rumbo.guardian.code-mode.managed=true` and with the adapter identity. If two bounded removal attempts fail, the adapter retains that exact container name in a quarantine capped at one orphan. Before another `attest` or `run`, it asks Docker for that exact name and retries removal; a missing name is accepted only after Docker confirms it is absent. If the daemon cannot confirm absence or complete removal, admission fails closed before creating another container. Operators can locate residual resources with `docker ps -a --filter label=org.rumbo.guardian.code-mode.managed=true`. The in-memory quarantine does not survive a host-process restart: inspect and manually reconcile all labelled residual containers before restarting this experimental feature.
+Every probe and execution container is labelled `org.rumbo.guardian.code-mode.managed=true` and with the adapter identity. If two bounded removal attempts fail, the adapter retains that exact container name in a quarantine capped at one orphan. Before another `attest` or `run`, it queries Docker for that exact name and retries removal. A missing name is accepted only after Docker confirms it is absent. If the daemon cannot confirm absence or complete removal, admission fails closed before creating another container. Operators can locate residual resources with `docker ps -a --filter label=org.rumbo.guardian.code-mode.managed=true`. The in-memory quarantine does not survive a host-process restart: inspect and manually reconcile all labelled residual containers before restarting this experimental feature.
 
 ## Attestation semantics
 
