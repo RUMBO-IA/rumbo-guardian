@@ -118,9 +118,19 @@ function createDockerSandboxAdapter(options = {}) {
       if (!Array.isArray(contexts) || contexts.length !== 1) throw new Error('sandbox_docker_context_shape');
       host = contexts[0] && contexts[0].Endpoints && contexts[0].Endpoints.docker && contexts[0].Endpoints.docker.Host;
     }
-    const hostScheme = typeof host === 'string' ? host.slice(0, host.indexOf(':')).toLowerCase() : '';
-    if (typeof host !== 'string' || host.length > 512 || host.includes(String.fromCharCode(13)) || host.includes(String.fromCharCode(10)) ||
-        !['npipe', 'unix'].includes(hostScheme) || !host.startsWith(hostScheme + '://')) {
+    const localNpipePrefix = 'npipe:////./pipe/';
+    const isLocalNpipe = typeof host === 'string' && host.startsWith(localNpipePrefix) &&
+      /^[A-Za-z0-9._-]+$/.test(host.slice(localNpipePrefix.length));
+    const unixPrefix = 'unix:///';
+    const unixPath = typeof host === 'string' && host.startsWith(unixPrefix) && !host.startsWith('unix:////')
+      ? host.slice('unix://'.length)
+      : '';
+    const isLocalUnix = unixPath.startsWith('/') && !unixPath.includes('\\') &&
+      !unixPath.includes(String.fromCharCode(0)) && !/[?#]/.test(unixPath) &&
+      !unixPath.split('/').some(segment => segment === '.' || segment === '..');
+    if (typeof host !== 'string' || host.length > 512 ||
+        host.includes(String.fromCharCode(0)) || host.includes(String.fromCharCode(13)) || host.includes(String.fromCharCode(10)) ||
+        (!isLocalNpipe && !isLocalUnix)) {
       throw new Error('sandbox_docker_endpoint_unsupported');
     }
     pinnedDockerHost = host;

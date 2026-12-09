@@ -203,6 +203,16 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   }
 
   {
+    const execFile = fakeExecFile({ contextHost: 'unix:///var/run/docker.sock' });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await adapter.attest({ nonce: '5'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    const pinnedCalls = execFile.calls.filter(call => call.dockerHost !== null);
+    assert.ok(pinnedCalls.length > 0);
+    assert.ok(pinnedCalls.every(call => call.dockerHost === 'unix:///var/run/docker.sock'));
+    ok();
+  }
+
+  {
     const execFile = fakeExecFile({ contextHost: 'npipe:////./pipe/dockerDesktopLinuxEngine' });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await adapter.attest({ nonce: 'e'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
@@ -566,6 +576,6 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 25);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/25 PASS');
+  assert.equal(passed, 26);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/26 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
