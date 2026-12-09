@@ -150,11 +150,11 @@ function createCapabilityRuntime(options={}){
     try{
       resultJson=await sandboxAdapter.run({requestJson:JSON.stringify(cloneDataUnchecked(request)),nonce,attestation:cloneData(attestation),capabilities});
     }catch(err){
-      return {decision:'DENY',stage:'sandbox_error',reason:'sandbox_execution_error',error:String(err&&err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls};
+      return {decision:'DENY',stage:'sandbox_error',reason:'sandbox_execution_error',error:String(err&&err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls:toolCalls.slice()};
     }
     let result;
     try{result=parseJsonWire(resultJson,'sandbox_result');}
-    catch(err){return {decision:'DENY',stage:'sandbox_result_validation',reason:String(err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls};}
+    catch(err){return {decision:'DENY',stage:'sandbox_result_validation',reason:String(err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls:toolCalls.slice()};}
     return {
       decision:'ALLOW',
       stage:'sandbox_completed',
@@ -162,7 +162,7 @@ function createCapabilityRuntime(options={}){
       executionOutcome:'COMPLETED',
       adapterId,
       result,
-      toolCalls,
+      toolCalls:toolCalls.slice(),
       runtimePolicyVersion:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'
     };
   }
