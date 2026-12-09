@@ -148,7 +148,7 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   {
     const execFile = fakeExecFile({ proxyEnv: true });
     const { adapter } = createDockerSandboxAdapter({ execFile });
-    await assert.rejects(adapter.attest({ nonce: 'p'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
+    await assert.rejects(adapter.attest({ nonce: 'a'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
     ok();
   }
 
