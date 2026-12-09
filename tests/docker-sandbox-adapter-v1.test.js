@@ -32,7 +32,7 @@ function containerInfo(overrides = {}) {
 }
 function fakeExecFile(options = {}) {
   const calls = [];
-  const containers = new Set();
+  const containers = new Set(options.initialContainers || []);
   const execFile = (file, args, opts, callback) => {
     calls.push({ file, args: [...args] });
     let stdout = '';
@@ -114,6 +114,18 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
 
   assert.throws(() => createDockerSandboxAdapter({ imageRef: 'node:22-alpine' }), /pinned_by_digest/);
   ok();
+
+  {
+    const orphanName = 'rumbo-code-' + 'c'.repeat(24);
+    const execFile = fakeExecFile({ initialContainers: [orphanName] });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await assert.rejects(
+      adapter.attest({ nonce: 'd'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }),
+      /sandbox_orphan_container_reconciliation_required:rumbo-code-/
+    );
+    assert.equal(execFile.calls.filter(call => call.args[0] === 'create').length, 0);
+    ok();
+  }
 
   {
     const execFile = fakeExecFile();
@@ -479,6 +491,6 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 21);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/21 PASS');
+  assert.equal(passed, 22);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/22 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
