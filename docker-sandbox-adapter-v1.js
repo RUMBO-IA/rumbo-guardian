@@ -85,6 +85,7 @@ function createDockerSandboxAdapter(options = {}) {
   const policyDigest = sha256(JSON.stringify(POLICY));
   const signingKey = crypto.randomBytes(32);
   let busy = false;
+  let attestationBusy = false;
 
   async function docker(args, timeout = 8000) {
     const result = await execFileAsync(dockerPath, args, {
@@ -160,7 +161,13 @@ function createDockerSandboxAdapter(options = {}) {
     const tmpfs = hc.Tmpfs && hc.Tmpfs['/tmp'];
     const tmpfsOptions = typeof tmpfs === 'string' ? tmpfs.split(',') : [];
     const securityOptions = Array.isArray(hc.SecurityOpt) ? hc.SecurityOpt : [];
-    const valid = info.Image === image.Id &&
+    const imageEnv = image.Config && Array.isArray(image.Config.Env) ? image.Config.Env : null;
+    const containerEnv = Array.isArray(cfg.Env) ? cfg.Env : null;
+    const envMatchesImage = imageEnv !== null && containerEnv !== null &&
+      imageEnv.length === containerEnv.length && imageEnv.every((entry, index) => entry === containerEnv[index]);
+    const proxyEnvironmentPresent = containerEnv !== null &&
+      containerEnv.some(entry => /^(?:http|https|all|no|ftp)_proxy=/i.test(String(entry)));
+    const valid = info.Image === image.Id && envMatchesImage && !proxyEnvironmentPresent &&
       hc.NetworkMode === 'none' &&
       hc.ReadonlyRootfs === true &&
       Array.isArray(hc.CapDrop) && hc.CapDrop.includes('ALL') &&
@@ -214,64 +221,73 @@ function createDockerSandboxAdapter(options = {}) {
         typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) {
       throw new Error('sandbox_attestation_request_invalid');
     }
-    const engine = await inspectEngine();
-    const image = await inspectImage();
-    const name = makeName('rumbo-attest');
+    if (busy || attestationBusy) throw new Error('sandbox_concurrency_limit');
+    attestationBusy = true;
+    let name;
     let operationError;
     try {
-      await docker(createArgs(name, PROBE_SOURCE, false));
-      await inspectContainer(name, image);
-      const raw = await docker(['start', '-a', name], 10000);
-      const probe = parseJson(raw, 'sandbox_probe');
-      const externalInterfaces = Array.isArray(probe.externalInterfaces) ? probe.externalInterfaces : ['invalid'];
-      const evidence = {
-        adapterId,
-        nonce,
-        profile: PROFILE,
-        policyDigest,
-        imageRef,
-        imageId: image.Id,
-        engine,
-        probe: {
-          uid: probe.uid,
-          gid: probe.gid,
-          pid: probe.pid,
-          seccomp: probe.seccomp,
-          noNewPrivs: probe.noNewPrivs,
-          capEff: probe.capEff,
-          externalInterfaces,
-          rootReadonly: probe.rootReadonly,
-          tmpWritable: probe.tmpWritable,
-          dockerSocket: probe.dockerSocket,
-          kernel: probe.kernel,
-          kernelWsl2: probe.kernelWsl2
-        },
-        hardIsolation: engine.operatingSystem === 'Docker Desktop' && probe.kernelWsl2 === true,
-        networkIsolation: externalInterfaces.length === 0,
-        filesystemIsolation: probe.rootReadonly === true && probe.tmpWritable === true,
-        processIsolation: probe.pid === 1,
-        hostProcessDenied: probe.dockerSocket === false && probe.pid === 1,
-        toolAccessMode: 'mediated-only'
-      };
-      if (probe.uid !== 65532 || probe.gid !== 65532 || probe.seccomp !== '2' ||
-          probe.noNewPrivs !== '1' || probe.capEff !== '0000000000000000' ||
-          probe.rootReadonly !== true || probe.tmpWritable !== true ||
-          probe.dockerSocket !== false || probe.pid !== 1 || probe.kernelWsl2 !== true ||
-          externalInterfaces.length !== 0) {
-        throw new Error('sandbox_runtime_probe_failed');
+      const engine = await inspectEngine();
+      const image = await inspectImage();
+      name = makeName('rumbo-attest');
+      try {
+        await docker(createArgs(name, PROBE_SOURCE, false));
+        await inspectContainer(name, image);
+        const raw = await docker(['start', '-a', name], 10000);
+        const probe = parseJson(raw, 'sandbox_probe');
+        const externalInterfaces = Array.isArray(probe.externalInterfaces) ? probe.externalInterfaces : ['invalid'];
+        const evidence = {
+          adapterId,
+          nonce,
+          profile: PROFILE,
+          policyDigest,
+          imageRef,
+          imageId: image.Id,
+          engine,
+          probe: {
+            uid: probe.uid,
+            gid: probe.gid,
+            pid: probe.pid,
+            seccomp: probe.seccomp,
+            noNewPrivs: probe.noNewPrivs,
+            capEff: probe.capEff,
+            externalInterfaces,
+            rootReadonly: probe.rootReadonly,
+            tmpWritable: probe.tmpWritable,
+            dockerSocket: probe.dockerSocket,
+            kernel: probe.kernel,
+            kernelWsl2: probe.kernelWsl2
+          },
+          hardIsolation: engine.operatingSystem === 'Docker Desktop' && probe.kernelWsl2 === true,
+          networkIsolation: externalInterfaces.length === 0,
+          filesystemIsolation: probe.rootReadonly === true && probe.tmpWritable === true,
+          processIsolation: probe.pid === 1,
+          hostProcessDenied: probe.dockerSocket === false && probe.pid === 1,
+          toolAccessMode: 'mediated-only'
+        };
+        if (probe.uid !== 65532 || probe.gid !== 65532 || probe.seccomp !== '2' ||
+            probe.noNewPrivs !== '1' || probe.capEff !== '0000000000000000' ||
+            probe.rootReadonly !== true || probe.tmpWritable !== true ||
+            probe.dockerSocket !== false || probe.pid !== 1 || probe.kernelWsl2 !== true ||
+            externalInterfaces.length !== 0) {
+          throw new Error('sandbox_runtime_probe_failed');
+        }
+        evidence.signature = sign(evidence);
+        if (!verifyAttestation(evidence, { adapterId, nonce })) throw new Error('sandbox_attestation_signature_failed');
+        return evidence;
+      } catch (error) {
+        operationError = error;
+        throw error;
+      } finally {
+        if (name) {
+          try { await removeContainer(name, 5000); }
+          catch (cleanupError) {
+            if (operationError) operationError.message += ';' + String(cleanupError.message || cleanupError);
+            else throw cleanupError;
+          }
+        }
       }
-      evidence.signature = sign(evidence);
-      if (!verifyAttestation(evidence, { adapterId, nonce })) throw new Error('sandbox_attestation_signature_failed');
-      return evidence;
-    } catch (error) {
-      operationError = error;
-      throw error;
     } finally {
-      try { await removeContainer(name, 5000); }
-      catch (cleanupError) {
-        if (operationError) operationError.message += ';' + String(cleanupError.message || cleanupError);
-        else throw cleanupError;
-      }
+      attestationBusy = false;
     }
   }
 
@@ -292,6 +308,11 @@ function createDockerSandboxAdapter(options = {}) {
     const name = makeName('rumbo-code');
     let child;
     let operationError;
+    const pendingForRun = new Set();
+    let cleanupFinished = false;
+    const releaseBusyIfIdle = () => {
+      if (cleanupFinished && pendingForRun.size === 0) busy = false;
+    };
     try {
       const engine = await inspectEngine();
       if (engine.operatingSystem !== attestation.engine.operatingSystem || engine.osType !== attestation.engine.osType || engine.kernel !== attestation.engine.kernel) throw new Error('sandbox_engine_changed_after_attestation');
@@ -374,7 +395,19 @@ function createDockerSandboxAdapter(options = {}) {
               if (!childClosed && !finished) abort(error);
             });
             pendingHostCalls.set(msg.id, hostCall);
-            hostCall.then(() => pendingHostCalls.delete(msg.id), () => pendingHostCalls.delete(msg.id));
+            pendingForRun.add(hostCall);
+            hostCall.then(
+              () => {
+                pendingHostCalls.delete(msg.id);
+                pendingForRun.delete(hostCall);
+                releaseBusyIfIdle();
+              },
+              () => {
+                pendingHostCalls.delete(msg.id);
+                pendingForRun.delete(hostCall);
+                releaseBusyIfIdle();
+              }
+            );
             return;
           }
           if (msg.type === 'result' && Object.prototype.hasOwnProperty.call(msg, 'result')) {
@@ -455,7 +488,8 @@ function createDockerSandboxAdapter(options = {}) {
         }
       } finally {
         if (child && child.exitCode === null && child.signalCode === null) { try { child.kill(); } catch {} }
-        busy = false;
+        cleanupFinished = true;
+        releaseBusyIfIdle();
       }
     }
   }

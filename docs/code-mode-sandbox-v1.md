@@ -30,7 +30,7 @@ Every execution creates a new container. Before starting it, the host inspects t
 - Private PID namespace, no host bind mounts, no devices, no Docker socket.
 - Bounded memory, CPU, process count, shared memory, open files, execution time, and output size.
 
-The container has no host filesystem mounts and receives no host environment variables, API keys, provider credentials, or Docker socket. It receives only the code request and a serialized tool-name/effect list.
+The container has no host filesystem mounts and receives no host environment variables, API keys, provider credentials, proxy credentials, or Docker socket. At creation, the host compares the effective container environment byte-for-byte with the pinned image's environment and rejects proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and `FTP_PROXY`). It receives only the code request and a serialized tool-name/effect list.
 
 ## Mediated tool calls
 
@@ -39,7 +39,7 @@ The sandbox cannot connect to providers directly because its network is disabled
 - `describeToolJson`: retrieve the schema for one registered tool.
 - `invokeToolJson`: submit a proposal to the existing Code Mode/dispatcher boundary.
 
-Every invocation passes through a host dispatcher. The Guardian-specific adapter currently registers only the four MCP contract tools explicitly annotated read-only, non-destructive, and closed-world, and calls the existing `tools/call` handler in-process. It has no write path. It does not replace `agent-tool-dispatcher-v4`; any future writable tool must use that authorized dispatcher and its replay/effect controls. The adapter also bounds total RPC calls, schema lookups, and tool calls per execution. Unknown methods, malformed protocol messages, output overflow, duplicate IDs, and timeouts fail closed.
+Every invocation passes through a host dispatcher. The Guardian-specific adapter currently registers only the four MCP contract tools explicitly annotated read-only, non-destructive, and closed-world, and calls the existing `tools/call` handler in-process. It has no write path. It does not replace `agent-tool-dispatcher-v4`; any future writable tool must use that authorized dispatcher and its replay/effect controls. The adapter also bounds total RPC calls, schema lookups, and tool calls per execution. Unknown methods, malformed protocol messages, output overflow, duplicate IDs, and timeouts fail closed. A single process-wide Code Mode admission gate rejects concurrent requests before Docker attestation; the adapter also serializes probes and refuses new attestations while an execution or late host call remains active. At deadline, pending host-call IDs are included in the failure reason, and the adapter retains its execution lock until those calls settle.
 
 Tool argument schemas must be explicit top-level object schemas with unknown top-level fields rejected (or validated by a declared `additionalProperties` schema). Nested object schemas must explicitly reject, explicitly allow, or validate additional fields; an omitted policy fails closed. Arrays require an item schema. Unsupported schema keywords are rejected rather than silently ignored.
 

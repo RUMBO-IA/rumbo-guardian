@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { DEFAULT_IMAGE, POLICY, createDockerSandboxAdapter } = require('../docker-sandbox-adapter-v1.js');
 
-const image = { Id: 'sha256:rumbo-image-config', RepoDigests: [DEFAULT_IMAGE], Os: 'linux', Architecture: 'amd64' };
+const image = { Id: 'sha256:rumbo-image-config', RepoDigests: [DEFAULT_IMAGE], Os: 'linux', Architecture: 'amd64', Config: { Env: [] } };
 const probe = {
   uid: 65532, gid: 65532, pid: 1, seccomp: '2', noNewPrivs: '1',
   capEff: '0000000000000000', externalInterfaces: [], rootReadonly: true,
@@ -24,7 +24,7 @@ function containerInfo(overrides = {}) {
       Binds: null, Mounts: null, Devices: [], DeviceRequests: [],
       Tmpfs: { '/tmp': POLICY.tmpfs.split(':').slice(1).join(':') }
     },
-    Config: { User: POLICY.user, WorkingDir: '/tmp', Image: DEFAULT_IMAGE, Entrypoint: ['node'] },
+    Config: { User: POLICY.user, WorkingDir: '/tmp', Image: DEFAULT_IMAGE, Entrypoint: ['node'], Env: [...image.Config.Env] },
     Mounts: [],
     ...overrides
   };
@@ -41,6 +41,7 @@ function fakeExecFile(options = {}) {
     else if (args[0] === 'inspect') {
       let info = containerInfo();
       if (options.bindMount) info.Mounts = [{ Type: 'bind', Source: 'C:/Users', Destination: '/host' }];
+      if (options.proxyEnv) info.Config.Env = [...image.Config.Env, 'HTTPS_PROXY=http://user:pass@proxy.invalid:8080'];
       if (options.policyMismatch) info.HostConfig.NetworkMode = 'bridge';
       if (options.hostPid) info.HostConfig.PidMode = 'host';
       stdout = JSON.stringify([info]);
@@ -122,6 +123,15 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
   }
 
   {
+    const execFile = fakeExecFile();
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    const first = adapter.attest({ nonce: 'b'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+    await assert.rejects(adapter.attest({ nonce: 'c'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /sandbox_concurrency_limit/);
+    await first;
+    ok();
+  }
+
+  {
     const execFile = fakeExecFile({ engine: 'Docker Desktop|linux|6.18.33.1-generic' });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await assert.rejects(adapter.attest({ nonce: 'c'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /wsl2_engine_required/);
@@ -132,6 +142,13 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     const execFile = fakeExecFile({ bindMount: true });
     const { adapter } = createDockerSandboxAdapter({ execFile });
     await assert.rejects(adapter.attest({ nonce: 'd'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
+    ok();
+  }
+
+  {
+    const execFile = fakeExecFile({ proxyEnv: true });
+    const { adapter } = createDockerSandboxAdapter({ execFile });
+    await assert.rejects(adapter.attest({ nonce: 'p'.repeat(64), profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' }), /container_policy_mismatch/);
     ok();
   }
 
@@ -309,6 +326,10 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
       requestJson:JSON.stringify({language:'javascript',code:'return 1;'}),nonce,attestation:att,
       capabilities:{toolsJson:'[]',describeToolJson:async()=> '{}',invokeToolJson:async()=>new Promise(resolve=>setTimeout(()=>resolve('{"decision":"ALLOW"}'),1600))}
     }),/sandbox_host_calls_pending_at_deadline:1/);
+    await assert.rejects(adapter.attest({nonce:'b'.repeat(64),profile:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'}),/sandbox_concurrency_limit/);
+    await new Promise(resolve=>setTimeout(resolve,700));
+    const recovered=await adapter.attest({nonce:'c'.repeat(64),profile:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'});
+    assert.equal(recovered.networkIsolation,true);
     ok();
   }
 
@@ -391,6 +412,6 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 17);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/17 PASS');
+  assert.equal(passed, 19);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/19 PASS');
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
