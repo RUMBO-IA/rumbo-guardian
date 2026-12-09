@@ -8,7 +8,7 @@ const PROFILE = 'RUMBO_DOCKER_DESKTOP_WSL2_V1';
 const POLICY = Object.freeze({
   network: 'none',
   readonlyRootfs: true,
-  capDrop: ['ALL'],
+  capDrop: Object.freeze(['ALL']),
   noNewPrivileges: true,
   seccompRequired: true,
   user: '65532:65532',
@@ -22,8 +22,11 @@ const POLICY = Object.freeze({
   tmpfs: '/tmp:rw,noexec,nosuid,nodev,size=16m,uid=65532,gid=65532',
   workdir: '/tmp',
   maxCodeBytes: 65536,
-  maxStdoutBytes: 262144,
+  maxStdoutBytes: 1048576,
   maxStderrBytes: 65536,
+  maxRpcFrameBytes: 262144,
+  maxRpcResponseBytes: 1048576,
+  maxToolManifestBytes: 262144,
   maxRpcCalls: 96,
   maxToolCalls: 32,
   maxSchemaLookups: 64,
@@ -69,7 +72,8 @@ function parseJson(text, label) {
 function createDockerSandboxAdapter(options = {}) {
   const dockerPath = options.dockerPath || (process.platform === 'win32' ? 'docker.exe' : 'docker');
   const imageRef = options.imageRef || DEFAULT_IMAGE;
-  const timeoutMs = options.timeoutMs || POLICY.timeoutMs;
+  const timeoutMs = options.timeoutMs === undefined ? POLICY.timeoutMs : options.timeoutMs;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) throw new Error('sandbox_timeout_out_of_range');
   const execFile = options.execFile || nodeExecFile;
   const spawn = options.spawn || nodeSpawn;
   const execFileAsync = promisify(execFile);
@@ -157,8 +161,10 @@ function createDockerSandboxAdapter(options = {}) {
       Array.isArray(hc.Ulimits) && hc.Ulimits.some(u => u.Name === 'nofile' && u.Soft === POLICY.nofileLimit && u.Hard === POLICY.nofileLimit) &&
       hc.Runtime === 'runc' &&
       hc.Privileged === false &&
-      hc.PidMode !== 'host' &&
-      hc.IpcMode !== 'host' &&
+      hc.PidMode === '' &&
+      hc.IpcMode === 'private' &&
+      hc.CgroupnsMode === 'private' &&
+      Object.keys(hc.PortBindings || {}).length === 0 &&
       (!hc.Binds || hc.Binds.length === 0) &&
       (!hc.Mounts || hc.Mounts.length === 0) &&
       (!hc.Devices || hc.Devices.length === 0) &&
@@ -254,6 +260,7 @@ function createDockerSandboxAdapter(options = {}) {
         typeof capabilities.describeToolJson !== 'function' || typeof capabilities.toolsJson !== 'string') {
       throw new Error('sandbox_run_gate_failed');
     }
+    if (Buffer.byteLength(capabilities.toolsJson, 'utf8') > POLICY.maxToolManifestBytes) throw new Error('sandbox_tool_manifest_too_large');
     const request = parseJson(requestJson, 'sandbox_request');
     if (!isRecord(request) || request.language !== 'javascript' || typeof request.code !== 'string' ||
         Buffer.byteLength(request.code, 'utf8') > POLICY.maxCodeBytes) {
@@ -290,10 +297,13 @@ function createDockerSandboxAdapter(options = {}) {
           reject(error);
         };
         const send = value => {
+          const wire = JSON.stringify(value) + '\n';
+          if (Buffer.byteLength(wire, 'utf8') > POLICY.maxRpcResponseBytes + 128) throw new Error('sandbox_rpc_response_limit');
           if (!child || !child.stdin || child.stdin.destroyed) throw new Error('sandbox_stdin_closed');
-          child.stdin.write(JSON.stringify(value) + '\n');
+          child.stdin.write(wire);
         };
         const handleLine = line => {
+          if (Buffer.byteLength(line, 'utf8') > POLICY.maxRpcFrameBytes) throw new Error('sandbox_rpc_frame_limit');
           let msg;
           try { msg = JSON.parse(line); } catch { throw new Error('sandbox_protocol_invalid_json'); }
           if (!isRecord(msg)) throw new Error('sandbox_protocol_message_invalid');
@@ -305,11 +315,12 @@ function createDockerSandboxAdapter(options = {}) {
                 !['invokeToolJson', 'describeToolJson'].includes(msg.method) || typeof msg.arg !== 'string') {
               throw new Error('sandbox_rpc_request_invalid');
             }
+            if (Buffer.byteLength(msg.arg, 'utf8') > POLICY.maxRpcFrameBytes) throw new Error('sandbox_rpc_argument_limit');
             seenIds.add(msg.id);
             if (msg.method === 'invokeToolJson' && ++toolCallCount > POLICY.maxToolCalls) throw new Error('sandbox_tool_call_budget_exceeded');
             if (msg.method === 'describeToolJson' && ++schemaLookupCount > POLICY.maxSchemaLookups) throw new Error('sandbox_schema_lookup_budget_exceeded');
             Promise.resolve().then(() => capabilities[msg.method](msg.arg)).then(
-              value => send({ type: 'rpc_result', id: msg.id, result: String(value) }),
+              value => { const result = String(value); if (Buffer.byteLength(result, 'utf8') > POLICY.maxRpcResponseBytes) throw new Error('sandbox_rpc_response_limit'); send({ type: 'rpc_result', id: msg.id, result }); },
               () => send({ type: 'rpc_result', id: msg.id, result: JSON.stringify({
                 decision: 'DENY', stage: 'sandbox_rpc', reason: 'host_mediated_call_failed',
                 executed: false, invocationAttempted: false, effectOutcome: 'NOT_ATTEMPTED', receipt: null
