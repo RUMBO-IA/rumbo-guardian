@@ -52,6 +52,9 @@ function createCatalog(dispatcher,toolCatalog){
   for(const item of toolCatalog){
     if(!isRecord(item)||typeof item.name!=='string'||!item.name||typeof item.effect!=='string'||!item.effect)throw new Error('tool_catalog_entry_invalid');
     if(catalog.has(item.name))throw new Error('duplicate_catalog_tool');
+    if(item.title!==undefined&&(typeof item.title!=='string'||!item.title.trim()||Buffer.byteLength(item.title,'utf8')>4096))throw new Error('tool_title_invalid');
+    if(item.description!==undefined&&(typeof item.description!=='string'||!item.description.trim()||Buffer.byteLength(item.description,'utf8')>8192))throw new Error('tool_description_invalid');
+    if(item.annotations!==undefined&&!isRecord(item.annotations))throw new Error('tool_annotations_invalid');
     if(!Object.prototype.hasOwnProperty.call(item,'inputSchema')||!isRecord(item.inputSchema))throw new Error('tool_input_schema_required');
     if(item.inputSchema.type!=='object')throw new Error('tool_input_schema_must_be_object');
     if(!isRecord(item.inputSchema.properties)||(item.inputSchema.additionalProperties!==false&&!isRecord(item.inputSchema.additionalProperties)))throw new Error('tool_input_schema_must_be_closed');
@@ -61,7 +64,7 @@ function createCatalog(dispatcher,toolCatalog){
     if(registeredTool.effect!==item.effect)throw new Error('catalog_effect_mismatch');
     const secretPath=secretFieldPath({inputSchema:item.inputSchema,...(item.outputSchema?{outputSchema:item.outputSchema}:{})});
     if(secretPath)throw new Error('tool_schema_'+secretPath);
-    const descriptor={name:item.name,effect:item.effect,inputSchema:Runtime.cloneData(item.inputSchema),...(item.outputSchema!==undefined?{outputSchema:Runtime.cloneData(item.outputSchema)}:{})};
+    const descriptor={name:item.name,effect:item.effect,...(item.title!==undefined?{title:item.title}:{}),...(item.description!==undefined?{description:item.description}:{}),...(item.annotations!==undefined?{annotations:Runtime.cloneData(item.annotations)}:{}),inputSchema:Runtime.cloneData(item.inputSchema),...(item.outputSchema!==undefined?{outputSchema:Runtime.cloneData(item.outputSchema)}:{})};
     const canonical=canonicalizeJcs(descriptor);
     if(Buffer.byteLength(canonical,'utf8')>MAX_SCHEMA_BYTES)throw new Error('tool_schema_too_large');
     descriptor.schemaSha256=crypto.createHash('sha256').update(canonical,'utf8').digest('hex');
