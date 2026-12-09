@@ -189,7 +189,27 @@ function attestation(adapterId,nonce,overrides={}){
   }
 
   {
-    const probe=Probe.runNodePermissionProbe();
+    {
+    const dispatcher=new FakeDispatcher();
+    dispatcher.dispatch=async proposal=>new Promise(resolve=>setTimeout(()=>resolve({decision:'ALLOW',stage:'executed',executed:true,invocationAttempted:true,effectOutcome:'SUCCEEDED',receipt:{tool:proposal.tool,actionId:proposal.action.id}}),40));
+    const adapter={
+      id:'trusted',
+      attest:async({nonce})=>attestation('trusted',nonce),
+      run:async({capabilities})=>{
+        capabilities.invokeToolJson(JSON.stringify({tool:'sendMessage',action:{id:'late-read'},input:{message:'x'}})).catch(()=>{});
+        throw new Error('runner_closed_before_host_call');
+      }
+    };
+    const runtime=V5.createCapabilityRuntime({dispatcher,sandboxAdapter:adapter,trustedSandboxAdapterIds:['trusted'],verifySandboxAttestation:async()=>true});
+    const result=await runtime.runUntrustedCode({code:'1'});
+    assert.equal(result.decision,'DENY');
+    assert.equal(result.toolCalls.length,0);
+    await new Promise(resolve=>setTimeout(resolve,70));
+    assert.equal(result.toolCalls.length,0);
+    ok();
+  }
+
+  const probe=Probe.runNodePermissionProbe();
     assert.equal(probe.available,true);
     assert.equal(probe.permissionModel,true);
     assert.equal(probe.fsDenied,true);
@@ -207,6 +227,6 @@ function attestation(adapterId,nonce,overrides={}){
     ok();
   }
 
-  assert.equal(passed,19);
-  console.log('RUMBO Agent Capability Runtime V5/V6 hardening: 19/19 PASS');
+  assert.equal(passed,20);
+  console.log('RUMBO Agent Capability Runtime V5/V6 hardening: 20/20 PASS');
 })().catch(err=>{console.error(err);process.exitCode=1;});
