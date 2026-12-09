@@ -346,12 +346,17 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     const { adapter } = createDockerSandboxAdapter({execFile,spawn});
     const nonce='9'.repeat(64);
     const att=await adapter.attest({nonce,profile:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'});
-    execFile.options.rmFailure=true;
-    await assert.rejects(adapter.run({
+    const runInput={
       requestJson:JSON.stringify({language:'javascript',code:'return 1;'}),nonce,attestation:att,
-      capabilities:{toolsJson:'[]',describeToolJson:async()=> '{}',invokeToolJson:async()=> '{"decision":"ALLOW"}'}
-    }),/sandbox_container_cleanup_failed:rumbo-code-/);
+      capabilities:{toolsJson:'[]',describeToolJson:async()=> '{}',invokeToolJson:async()=> '{\"decision\":\"ALLOW\"}'}
+    };
+    execFile.options.rmFailure=true;
+    await assert.rejects(adapter.run(runInput),/sandbox_container_cleanup_failed:rumbo-code-/);
     assert.ok(execFile.calls.filter(x=>x.args[0]==='rm').length>=3);
+    execFile.options.rmFailure=false;
+    const recovered=JSON.parse(await adapter.run(runInput));
+    assert.equal(JSON.parse(recovered.mediatedReply).decision,'ALLOW');
+    assert.equal(spawn.calls.length,2);
     ok();
   }
 

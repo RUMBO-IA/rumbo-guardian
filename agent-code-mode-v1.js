@@ -54,7 +54,7 @@ function validateSchemaDefinition(schema,path='$schema',depth=0,allowUnconstrain
   if(schema.type==='object'){
     if(schema.properties!==undefined&&!isRecord(schema.properties))return path+':invalid_properties_schema';
     if(schema.required!==undefined&&(!Array.isArray(schema.required)||!schema.required.every(x=>typeof x==='string')||new Set(schema.required).size!==schema.required.length))return path+':invalid_required_schema';
-    if(schema.required&&schema.properties)for(const key of schema.required)if(!Object.prototype.hasOwnProperty.call(schema.properties,key))return path+'.'+key+':required_property_not_declared';
+    if(schema.required&&schema.properties&&(schema.additionalProperties===undefined||schema.additionalProperties===false))for(const key of schema.required)if(!Object.prototype.hasOwnProperty.call(schema.properties,key))return path+'.'+key+':required_property_not_declared';
     if(schema.additionalProperties!==undefined&&typeof schema.additionalProperties!=='boolean'&&!isRecord(schema.additionalProperties))return path+':invalid_additional_properties_schema';
     if(schema.properties)for(const [key,child] of Object.entries(schema.properties)){const error=validateSchemaDefinition(child,path+'.properties.'+key,depth+1,allowUnconstrained);if(error)return error;}
     if(isRecord(schema.additionalProperties)){const error=validateSchemaDefinition(schema.additionalProperties,path+'.additionalProperties',depth+1,allowUnconstrained);if(error)return error;}

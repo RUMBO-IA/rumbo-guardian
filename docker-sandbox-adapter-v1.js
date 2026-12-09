@@ -444,16 +444,19 @@ function createDockerSandboxAdapter(options = {}) {
       operationError = error;
       throw error;
     } finally {
-      if (child && child.stdin && !child.stdin.destroyed) {
-        try { child.stdin.end(); } catch {}
+      try {
+        if (child && child.stdin && !child.stdin.destroyed) {
+          try { child.stdin.end(); } catch {}
+        }
+        try { await removeContainer(name, 5000); }
+        catch (cleanupError) {
+          if (operationError) operationError.message += ';' + String(cleanupError.message || cleanupError);
+          else throw cleanupError;
+        }
+      } finally {
+        if (child && child.exitCode === null && child.signalCode === null) { try { child.kill(); } catch {} }
+        busy = false;
       }
-      try { await removeContainer(name, 5000); }
-      catch (cleanupError) {
-        if (operationError) operationError.message += ';' + String(cleanupError.message || cleanupError);
-        else throw cleanupError;
-      }
-      if (child && child.exitCode === null && child.signalCode === null) { try { child.kill(); } catch {} }
-      busy = false;
     }
   }
 
