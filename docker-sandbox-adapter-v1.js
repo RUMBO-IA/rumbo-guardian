@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const { execFile: nodeExecFile, spawn: nodeSpawn } = require('node:child_process');
 const { promisify } = require('node:util');
+const { StringDecoder } = require('node:string_decoder');
 
 const DEFAULT_IMAGE = 'node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694';
 const PROFILE = 'RUMBO_DOCKER_DESKTOP_WSL2_V1';
@@ -94,6 +95,16 @@ function createDockerSandboxAdapter(options = {}) {
       encoding: 'utf8'
     });
     return String((typeof result === 'string' ? result : result.stdout) || '').trim();
+  }
+  async function removeContainer(name, timeout = 5000) {
+    let lastError;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try { await docker(['rm', '-f', name], timeout); return; }
+      catch (error) { lastError = error; }
+    }
+    const error = new Error('sandbox_container_cleanup_failed:' + name);
+    if (lastError) error.cause = lastError;
+    throw error;
   }
   async function inspectImage() {
     const raw = await docker(['image', 'inspect', imageRef]);
@@ -207,6 +218,7 @@ function createDockerSandboxAdapter(options = {}) {
     const engine = await inspectEngine();
     const image = await inspectImage();
     const name = makeName('rumbo-attest');
+    let operationError;
     try {
       await docker(createArgs(name, PROBE_SOURCE, false));
       await inspectContainer(name, image);
@@ -252,8 +264,15 @@ function createDockerSandboxAdapter(options = {}) {
       evidence.signature = sign(evidence);
       if (!verifyAttestation(evidence, { adapterId, nonce })) throw new Error('sandbox_attestation_signature_failed');
       return evidence;
+    } catch (error) {
+      operationError = error;
+      throw error;
     } finally {
-      try { await docker(['rm', '-f', name], 5000); } catch {}
+      try { await removeContainer(name, 5000); }
+      catch (cleanupError) {
+        if (operationError) operationError.message += ';' + String(cleanupError.message || cleanupError);
+        else throw cleanupError;
+      }
     }
   }
 
@@ -273,6 +292,7 @@ function createDockerSandboxAdapter(options = {}) {
     busy = true;
     const name = makeName('rumbo-code');
     let child;
+    let operationError;
     try {
       const engine = await inspectEngine();
       if (engine.operatingSystem !== attestation.engine.operatingSystem || engine.osType !== attestation.engine.osType || engine.kernel !== attestation.engine.kernel) throw new Error('sandbox_engine_changed_after_attestation');
@@ -282,6 +302,7 @@ function createDockerSandboxAdapter(options = {}) {
       await inspectContainer(name, image);
       const resultJson = await new Promise((resolve, reject) => {
         let stdoutBuffer = '';
+        const stdoutDecoder = new StringDecoder('utf8');
         let stdoutBytes = 0;
         let stderrBytes = 0;
         let resultValue;
@@ -291,17 +312,28 @@ function createDockerSandboxAdapter(options = {}) {
         let toolCallCount = 0;
         let schemaLookupCount = 0;
         let finished = false;
-        const timer = setTimeout(() => {
-          failure = new Error('sandbox_execution_timeout');
-          docker(['kill', name], 3000).catch(() => {});
-          if (child) child.kill();
-        }, timeoutMs);
+        let childClosed = false;
+        const pendingHostCalls = new Map();
+        let timer;
         const finishFailure = error => {
           if (finished) return;
           finished = true;
           clearTimeout(timer);
           reject(error);
         };
+        const abort = error => {
+          if (finished) return;
+          failure = error;
+          finishFailure(error);
+          docker(['kill', name], 3000).catch(() => {});
+          if (child) child.kill();
+        };
+        timer = setTimeout(() => {
+          const pendingIds = Array.from(pendingHostCalls.keys()).sort((a, b) => a - b);
+          abort(new Error(pendingIds.length
+            ? 'sandbox_host_calls_pending_at_deadline:' + pendingIds.join(',')
+            : 'sandbox_execution_timeout'));
+        }, timeoutMs);
         const send = value => {
           const wire = JSON.stringify(value) + '\n';
           if (Buffer.byteLength(wire, 'utf8') > POLICY.maxRpcResponseBytes + 128) throw new Error('sandbox_rpc_response_limit');
@@ -309,6 +341,7 @@ function createDockerSandboxAdapter(options = {}) {
           child.stdin.write(wire);
         };
         const handleLine = line => {
+          if (failure || finished) return;
           if (Buffer.byteLength(line, 'utf8') > POLICY.maxRpcFrameBytes) throw new Error('sandbox_rpc_frame_limit');
           let msg;
           try { msg = JSON.parse(line); } catch { throw new Error('sandbox_protocol_invalid_json'); }
@@ -325,13 +358,24 @@ function createDockerSandboxAdapter(options = {}) {
             seenIds.add(msg.id);
             if (msg.method === 'invokeToolJson' && ++toolCallCount > POLICY.maxToolCalls) throw new Error('sandbox_tool_call_budget_exceeded');
             if (msg.method === 'describeToolJson' && ++schemaLookupCount > POLICY.maxSchemaLookups) throw new Error('sandbox_schema_lookup_budget_exceeded');
-            Promise.resolve().then(() => capabilities[msg.method](msg.arg)).then(
-              value => { const result = String(value); if (Buffer.byteLength(result, 'utf8') > POLICY.maxRpcResponseBytes) throw new Error('sandbox_rpc_response_limit'); send({ type: 'rpc_result', id: msg.id, result }); },
-              () => send({ type: 'rpc_result', id: msg.id, result: JSON.stringify({
-                decision: 'DENY', stage: 'sandbox_rpc', reason: 'host_mediated_call_failed',
-                executed: false, invocationAttempted: false, effectOutcome: 'NOT_ATTEMPTED', receipt: null
-              }) })
-            ).catch(finishFailure);
+            const hostCall = Promise.resolve().then(() => capabilities[msg.method](msg.arg)).then(
+              value => {
+                const result = String(value);
+                if (Buffer.byteLength(result, 'utf8') > POLICY.maxRpcResponseBytes) throw new Error('sandbox_rpc_response_limit');
+                if (!childClosed && !finished && !failure) send({ type: 'rpc_result', id: msg.id, result });
+              },
+              () => {
+                if (!childClosed && !finished && !failure) send({ type: 'rpc_result', id: msg.id, result: JSON.stringify({
+                  decision: 'DENY', stage: 'sandbox_rpc', reason: 'host_mediated_call_failed',
+                  executed: false, invocationAttempted: false, effectOutcome: 'NOT_ATTEMPTED', receipt: null
+                }) });
+              }
+            ).catch(error => {
+              if (!failure) failure = error;
+              if (!childClosed && !finished) abort(error);
+            });
+            pendingHostCalls.set(msg.id, hostCall);
+            hostCall.then(() => pendingHostCalls.delete(msg.id), () => pendingHostCalls.delete(msg.id));
             return;
           }
           if (msg.type === 'result' && Object.prototype.hasOwnProperty.call(msg, 'result')) {
@@ -345,44 +389,50 @@ function createDockerSandboxAdapter(options = {}) {
         try {
           child = spawn(dockerPath, ['start', '-ai', name], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
           child.stdout.on('data', chunk => {
+            if (failure || finished) return;
             stdoutBytes += chunk.length;
             if (stdoutBytes > POLICY.maxStdoutBytes) {
-              failure = new Error('sandbox_stdout_limit');
-              docker(['kill', name], 3000).catch(() => {});
-              child.kill();
+              abort(new Error('sandbox_stdout_limit'));
               return;
             }
-            stdoutBuffer += chunk.toString('utf8');
+            stdoutBuffer += stdoutDecoder.write(chunk);
             if (stdoutBuffer.length > POLICY.maxStdoutBytes) {
-              failure = new Error('sandbox_stdout_limit');
-              docker(['kill', name], 3000).catch(() => {});
-              child.kill();
+              abort(new Error('sandbox_stdout_limit'));
               return;
             }
             let index;
             while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
               const line = stdoutBuffer.slice(0, index);
               stdoutBuffer = stdoutBuffer.slice(index + 1);
-              try { handleLine(line); } catch (error) { failure = error; docker(['kill', name], 3000).catch(() => {}); child.kill(); return; }
+              try { handleLine(line); } catch (error) { abort(error); return; }
             }
           });
           child.stderr.on('data', chunk => {
             stderrBytes += chunk.length;
             if (stderrBytes > POLICY.maxStderrBytes) {
-              failure = new Error('sandbox_stderr_limit');
-              docker(['kill', name], 3000).catch(() => {});
-              child.kill();
+              abort(new Error('sandbox_stderr_limit'));
             }
           });
           child.on('error', finishFailure);
-          child.on('close', (code, signal) => {
-            clearTimeout(timer);
+          child.on('close', async (code, signal) => {
+            childClosed = true;
+            const pending = Array.from(pendingHostCalls.values());
+            if (pending.length) await Promise.all(pending);
             if (finished) return;
-            finished = true;
-            if (failure) return reject(failure);
+            const incompleteUtf8 = stdoutDecoder.lastNeed > 0;
+            stdoutBuffer += stdoutDecoder.end();
+            if (incompleteUtf8) return abort(new Error('sandbox_stdout_invalid_utf8'));
+            if (stdoutBuffer.length > 0) return abort(new Error('sandbox_protocol_unterminated_frame'));
+            clearTimeout(timer);
+            if (failure) {
+              finished = true;
+              return reject(failure);
+            }
             if (code !== 0 || resultValue === undefined) {
+              finished = true;
               return reject(new Error('sandbox_process_failed:' + String(code) + ':' + String(signal)));
             }
+            finished = true;
             resolve(resultValue);
           });
           send({ request, toolsJson: capabilities.toolsJson });
@@ -391,11 +441,18 @@ function createDockerSandboxAdapter(options = {}) {
         }
       });
       return resultJson;
+    } catch (error) {
+      operationError = error;
+      throw error;
     } finally {
       if (child && child.stdin && !child.stdin.destroyed) {
         try { child.stdin.end(); } catch {}
       }
-      try { await docker(['rm', '-f', name], 5000); } catch {}
+      try { await removeContainer(name, 5000); }
+      catch (cleanupError) {
+        if (operationError) operationError.message += ';' + String(cleanupError.message || cleanupError);
+        else throw cleanupError;
+      }
       if (child && child.exitCode === null && child.signalCode === null) { try { child.kill(); } catch {} }
       busy = false;
     }
