@@ -251,17 +251,17 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
       child.stdin.on('data', chunk => {
         input += chunk.toString('utf8');
         let index;
-        while ((index = input.indexOf('\\n')) >= 0) {
+        while ((index = input.indexOf('\n')) >= 0) {
           const line = input.slice(0, index); input = input.slice(index + 1);
           const msg = JSON.parse(line);
           if (!booted) {
             booted = true;
-            const bytes = Buffer.from(JSON.stringify({type:'rpc',id:1,method:'invokeToolJson',arg:'{"text":"café"}'})+'\\n','utf8');
+            const bytes = Buffer.from(JSON.stringify({type:'rpc',id:1,method:'invokeToolJson',arg:'{"text":"café"}'})+'\n','utf8');
             const split = bytes.indexOf(Buffer.from('é')) + 1;
             child.stdout.write(bytes.subarray(0, split));
             child.stdout.write(bytes.subarray(split));
           } else if (msg.type === 'rpc_result') {
-            child.stdout.write(Buffer.from(JSON.stringify({type:'result',result:{ok:true}})+'\\n','utf8'));
+            child.stdout.write(Buffer.from(JSON.stringify({type:'result',result:{ok:true}})+'\n','utf8'));
             setImmediate(() => { child.exitCode = 0; child.emit('close',0,null); });
           }
         }
@@ -290,12 +290,12 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
       child.stdin.on('data',chunk => {
         input += chunk.toString('utf8');
         let index;
-        while((index=input.indexOf('\\n'))>=0){
+        while((index=input.indexOf('\n'))>=0){
           const line=input.slice(0,index);input=input.slice(index+1);
           if(!started){
             started=true;
-            child.stdout.write(JSON.stringify({type:'rpc',id:1,method:'invokeToolJson',arg:'{}'})+'\\n');
-            child.stdout.write(JSON.stringify({type:'result',result:{returnedBeforeRead:true}})+'\\n');
+            child.stdout.write(JSON.stringify({type:'rpc',id:1,method:'invokeToolJson',arg:'{}'})+'\n');
+            child.stdout.write(JSON.stringify({type:'result',result:{returnedBeforeRead:true}})+'\n');
             setImmediate(()=>{child.exitCode=0;child.emit('close',0,null);});
           }
         }
@@ -322,7 +322,7 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
       child.stdin.on('data', () => {
         if(started)return;
         started=true;
-        setTimeout(()=>child.stdout.write(JSON.stringify({type:'rpc',id:1,method:'invokeToolJson',arg:'{}'})+'\\n'),1100);
+        setTimeout(()=>child.stdout.write(JSON.stringify({type:'rpc',id:1,method:'invokeToolJson',arg:'{}'})+'\n'),1100);
         setTimeout(()=>{child.exitCode=137;child.signalCode='SIGKILL';child.emit('close',137,'SIGKILL');},1200);
       });
       return child;
@@ -368,7 +368,7 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
         started=true;
         const prefix=Buffer.from('{"type":"rpc","id":1,"method":"invokeToolJson","arg":"','utf8');
         const malformed=Buffer.from([0xc3,0x28]);
-        const suffix=Buffer.from('"}\\n','utf8');
+        const suffix=Buffer.from('"}\n','utf8');
         child.stdout.write(Buffer.concat([prefix,malformed,suffix]));
         setImmediate(()=>{child.exitCode=0;child.emit('close',0,null);});
       });
