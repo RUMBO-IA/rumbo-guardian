@@ -22,7 +22,7 @@ function validateSchemaValue(value,schema,path,depth){
   const type=schema.type;
   if(typeof type!=='string')return path+':explicit_type_required';
   if(type==='array'&&!isRecord(schema.items))return path+':array_items_schema_required';
-  if(type==='object'&&(!isRecord(schema.properties)||(schema.additionalProperties!==false&&!isRecord(schema.additionalProperties))))return path+':object_schema_must_be_closed';
+  if(type==='object'&&((schema.properties!==undefined&&!isRecord(schema.properties))||(schema.additionalProperties!==false&&schema.additionalProperties!==true&&!isRecord(schema.additionalProperties))))return path+':object_schema_must_be_closed';
   if(typeof type==='string'){
     const valid=type==='object'?isRecord(value):type==='array'?Array.isArray(value):type==='string'?typeof value==='string':type==='number'?typeof value==='number'&&Number.isFinite(value):type==='integer'?typeof value==='number'&&Number.isSafeInteger(value):type==='boolean'?typeof value==='boolean':type==='null'?value===null:false;
     if(!valid)return path+':type_mismatch:'+type;
