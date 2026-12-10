@@ -1,0 +1,81 @@
+// RUMBO Code Mode V1 focused contract tests
+'use strict';
+const assert=require('node:assert/strict');
+const {createCodeModeRuntime,MAX_CODE_BYTES}=require('../agent-code-mode-v1.js');
+const catalog=[{name:'mcp.linear.listIssues',effect:'read',title:'List project issues',description:'Lists issues for one project using its identifier.',annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false},inputSchema:{type:'object',properties:{projectId:{type:'string',minLength:1}},required:['projectId'],additionalProperties:false},outputSchema:{type:'object',properties:{issues:{type:'array',items:{type:'object',additionalProperties:true}}},required:['issues'],additionalProperties:false}}];
+function dispatcher(){return{calls:[],listTools(){return[{name:'mcp.linear.listIssues',effect:'read',handler:()=> 'never exposed'}];},async dispatch(p){this.calls.push(p);return{decision:'ALLOW',stage:'executed',executed:true,invocationAttempted:true,effectOutcome:'SUCCEEDED',receipt:{tool:p.tool,actionId:p.action.id}};}};}
+function adapter(run){return{id:'test-hard-sandbox',async attest({nonce}){return{adapterId:this.id,nonce,hardIsolation:true,networkIsolation:true,filesystemIsolation:true,processIsolation:true,hostProcessDenied:true,toolAccessMode:'mediated-only',proof:'fixture-proof'};},async run(input){return run(input);}};}
+(async()=>{let passed=0;const ok=()=>passed++;
+{const d=dispatcher();let seen;const a=adapter(async({capabilities})=>{const schema=JSON.parse(await capabilities.describeToolJson(JSON.stringify({name:'mcp.linear.listIssues'})));const result=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'read-1',effect:'read'},input:{projectId:'p-1'}})));seen={tools:JSON.parse(capabilities.toolsJson),schema,result};return JSON.stringify({schema:schema.decision,result:result.decision});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async(x,{nonce})=>x.proof==='fixture-proof'&&x.nonce===nonce});const out=await r.runCode({language:'javascript',code:'/* synthetic fixture */'});assert.equal(out.decision,'ALLOW');assert.equal(out.executionOutcome,'COMPLETED');assert.equal(seen.tools.length,1);assert.equal('handler'in seen.tools[0],false);assert.equal(seen.schema.decision,'ALLOW');assert.equal(seen.schema.metadataTrust,'UNTRUSTED_SCHEMA_METADATA');assert.equal(seen.schema.tool.title,'List project issues');assert.equal(seen.schema.tool.description,'Lists issues for one project using its identifier.');assert.equal(seen.schema.tool.annotations.readOnlyHint,true);assert.equal(seen.schema.tool.annotations.openWorldHint,false);assert.equal(seen.schema.tool.annotations.destructiveHint,false);assert.match(seen.schema.tool.schemaSha256,/^[a-f0-9]{64}$/);assert.equal(seen.result.effectOutcome,'SUCCEEDED');assert.equal(d.calls.length,1);ok();}
+{const d=dispatcher();const a=adapter(async({capabilities})=>{const x=JSON.parse(await capabilities.describeToolJson(JSON.stringify({name:'unknown'})));return JSON.stringify({decision:x.decision,reason:x.reason});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.result.decision,'DENY');assert.equal(out.result.reason,'unknown_tool');ok();}
+{const d=dispatcher();const a=adapter(async({capabilities})=>{const x=JSON.parse(await capabilities.describeToolJson('{"name":"x","name":"y"}'));return JSON.stringify({decision:x.decision,stage:x.stage});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.result.decision,'DENY');assert.equal(out.result.stage,'tool_description_wire_validation');ok();}
+{const d=dispatcher();assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[]}),/tool_catalog_incomplete/);assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[...catalog,{...catalog[0],name:'extra'}]}),/catalog_tool_not_registered/);assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],effect:'send'}]}),/catalog_effect_mismatch/);ok();}
+{const d=dispatcher();assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],inputSchema:{type:'object',properties:{apiKey:{type:'string'}},additionalProperties:false}}]}),/secret_field_rejected/);ok();}
+{const d=dispatcher();const a=adapter(async({capabilities})=>{const malformed=JSON.parse(await capabilities.invokeToolJson('null'));const x=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'secret',effect:'read'},input:{projectId:'p-1',access_token:'must-not-leave-host'}})));return JSON.stringify({decision:x.decision,stage:x.stage,malformed:malformed.reason});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.result.decision,'DENY');assert.equal(out.result.stage,'tool_input_secret_guard');assert.equal(out.result.malformed,'tool_proposal_must_be_object');assert.equal(d.calls.length,0);ok();}
+{const d=dispatcher();const a=adapter(async()=>{throw Error('must_not_run');});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});assert.equal((await r.runCode({language:'python',code:'print(1)'})).reason,'unsupported_language');assert.equal((await r.runCode({language:'javascript',code:' '})).reason,'code_required');assert.equal((await r.runCode({language:'javascript',code:'x'.repeat(MAX_CODE_BYTES+1)})).reason,'code_too_large');ok();}
+{const d=dispatcher();const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.decision,'DENY');assert.equal(out.reason,'hard_sandbox_unavailable');assert.equal(out.executionOutcome,'NOT_ATTEMPTED');ok();}
+{const d=dispatcher();const a=adapter(async()=>JSON.stringify({ok:true}));const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:['different-id'],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.decision,'DENY');assert.equal(out.reason,'untrusted_sandbox_adapter');assert.equal(out.executionOutcome,'NOT_ATTEMPTED');ok();}
+
+{const d=dispatcher();const a=adapter(async({capabilities})=>{const missing=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'missing',effect:'read'},input:{}})));const wrongType=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'wrong-type',effect:'read'},input:{projectId:42}})));const extra=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'extra',effect:'read'},input:{projectId:'p-1',unexpected:true}})));return JSON.stringify({missing:missing.stage,wrongType:wrongType.stage,extra:extra.stage});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.result.missing,'tool_input_schema_validation');assert.equal(out.result.wrongType,'tool_input_schema_validation');assert.equal(out.result.extra,'tool_input_schema_validation');assert.equal(d.calls.length,0);ok();}
+
+{const d=dispatcher();assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],inputSchema:{properties:{projectId:{type:'string'}}}}]}),/tool_input_schema_must_be_object/);assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],inputSchema:{type:'object',properties:{projectId:{type:'string'}}}}]}),/tool_input_schema_must_be_closed/);const openArray=[{...catalog[0],inputSchema:{type:'object',properties:{values:{type:'array'}},required:['values'],additionalProperties:false}}];assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:openArray}),/tool_input_schema_invalid:.*array_items_schema_required/);ok();}
+{const d=dispatcher();const nested=[{...catalog[0],inputSchema:{type:'object',properties:{payload:{type:'object',additionalProperties:true}},required:['payload'],additionalProperties:false}}];const a=adapter(async({capabilities})=>{const x=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'nested-open',effect:'read'},input:{payload:{arbitrary:'structured-data'}}})));return JSON.stringify({stage:x.stage,reason:x.reason});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:nested,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.result.stage,'executed');assert.equal(d.calls.length,1);ok();}
+{const d=dispatcher();assert.throws(()=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],inputSchema:{type:'object',properties:{items:{type:'array',items:{type:'string',pattern:'^safe$'}}},additionalProperties:false}}]}),/unsupported_schema_keyword:pattern/);ok();}
+{const d=dispatcher();const a=adapter(async({capabilities})=>{const access=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'access-key',effect:'read'},input:{projectId:'p-1',accessKey:'blocked'}})));const privateKey=JSON.parse(await capabilities.invokeToolJson(JSON.stringify({tool:'mcp.linear.listIssues',action:{id:'private-key',effect:'read'},input:{projectId:'p-1','private-key':'blocked'}})));return JSON.stringify({access:access.stage,privateKey:privateKey.stage});});const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});const out=await r.runCode({language:'javascript',code:'1'});assert.equal(out.result.access,'tool_input_secret_guard');assert.equal(out.result.privateKey,'tool_input_secret_guard');assert.equal(d.calls.length,0);ok();}
+{const d=dispatcher();const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog});const out=await r.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'direct-invalid',effect:'read'},input:{projectId:42}});assert.equal(out.decision,'DENY');assert.equal(out.stage,'tool_input_schema_validation');assert.equal(d.calls.length,0);ok();}
+{const d=dispatcher();const rootSchema=[{...catalog[0],inputSchema:{type:'object',properties:{},required:['projectId'],additionalProperties:{type:'string'}}}];const rootRuntime=createCodeModeRuntime({dispatcher:d,toolCatalog:rootSchema});const root=await rootRuntime.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'schema-additional-root',effect:'read'},input:{projectId:'p-1'}});assert.equal(root.decision,'ALLOW');assert.equal(d.calls.length,1);const nestedDispatcher=dispatcher();const nestedSchema=[{...catalog[0],inputSchema:{type:'object',properties:{payload:{type:'object',properties:{},required:['projectId'],additionalProperties:{type:'string'}}},required:['payload'],additionalProperties:false}}];const nestedRuntime=createCodeModeRuntime({dispatcher:nestedDispatcher,toolCatalog:nestedSchema});const nested=await nestedRuntime.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'schema-additional-nested',effect:'read'},input:{payload:{projectId:'p-1'}}});assert.equal(nested.decision,'ALLOW');assert.equal(nestedDispatcher.calls.length,1);ok();}
+{const d=dispatcher();const enumCatalog=[{...catalog[0],inputSchema:{type:'object',properties:{states:{type:'array',items:{type:'string',enum:['queued','running','done']}}},required:['states'],additionalProperties:false}}];const r=createCodeModeRuntime({dispatcher:d,toolCatalog:enumCatalog});const good=await r.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'enum-good',effect:'read'},input:{states:['queued','done']}});const bad=await r.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'enum-bad',effect:'read'},input:{states:['blocked']}});assert.equal(good.decision,'ALLOW');assert.equal(bad.decision,'DENY');assert.equal(bad.stage,'tool_input_schema_validation');assert.equal(d.calls.length,1);ok();}
+{const d=dispatcher();let attestCalls=0;let completeAttestation;const a=adapter(async()=>JSON.stringify({ok:true}));a.attest=async({nonce})=>{attestCalls++;return await new Promise(resolve=>{completeAttestation=()=>resolve({adapterId:a.id,nonce,hardIsolation:true,networkIsolation:true,filesystemIsolation:true,processIsolation:true,hostProcessDenied:true,toolAccessMode:'mediated-only',proof:'admission-proof'});});};const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async(x,{nonce})=>x.proof==='admission-proof'&&x.nonce===nonce});const first=r.runCode({language:'javascript',code:'1'});assert.equal(attestCalls,1);const second=await r.runCode({language:'javascript',code:'1'});assert.equal(second.decision,'DENY');assert.equal(second.stage,'sandbox_admission');assert.equal(attestCalls,1);completeAttestation();const completed=await first;assert.equal(completed.decision,'ALLOW');ok();}
+{
+  const d=dispatcher();
+  const withSchema=inputSchema=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],inputSchema}]});
+  for(const constraint of [{const:{}},{enum:[{}]}]){
+    const r=withSchema({type:'object',properties:{},additionalProperties:false,...constraint});
+    const proposal={tool:catalog[0].name,action:{id:'empty-input',effect:'read'}};
+    const missing=await r.dispatchProposal(proposal);
+    assert.equal(missing.stage,'tool_input_schema_validation');
+    assert.equal(missing.reason,'$input:type_mismatch:object');
+    assert.equal((await r.dispatchProposal({...proposal,input:{}})).decision,'ALLOW');
+  }
+  assert.equal(d.calls.length,2);
+
+  for(const [child,reason] of [
+    [{type:'string',enum:'bad'},/invalid_enum_schema/],
+    [{type:'string',enum:[]},/invalid_enum_schema/],
+    [{type:'string',maxLength:'5'},/invalid_schema_constraint:maxLength/],
+    [{type:'number',minimum:'1'},/invalid_schema_constraint:minimum/],
+    [{type:'array',items:{type:'string'},maxItems:1.5},/invalid_schema_constraint:maxItems/],
+    [{type:'object'},/additional_properties_policy_required/]
+  ]){
+    assert.throws(()=>withSchema({
+      type:'object',properties:{value:child},additionalProperties:false
+    }),reason);
+  }
+  ok();
+}
+{
+  const d=dispatcher();
+  const tool=catalog[0].name;
+  const action={id:'proposal',effect:'read'};
+  const padded={tool:' '+tool+' ',action,input:{projectId:42}};
+  const a=adapter(async({capabilities})=>{
+    const results=[];
+    for(const raw of ['{','null',JSON.stringify(padded),...[
+      {accessToken:'blocked'},{projectId:42},{projectId:'allowed'}
+    ].map(input=>JSON.stringify({tool,action,input}))]){
+      results.push(JSON.parse(await capabilities.invokeToolJson(raw)).stage);
+    }
+    return JSON.stringify(results);
+  });
+  const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});
+  assert.equal((await r.dispatchProposal(padded)).reason,'unknown_tool');
+  const out=await r.runCode({language:'javascript',code:'1'});
+  const stages=['tool_wire_validation','tool_wire_validation','tool_wire_validation','tool_input_secret_guard','tool_input_schema_validation','executed'];
+  assert.deepEqual(out.result,stages);
+  assert.deepEqual(out.toolCalls.map(call=>call.stage),stages);
+  assert.ok(out.toolCalls.slice(0,-1).every(call=>call.decision==='DENY'&&!call.invocationAttempted&&call.receipt===null));
+  assert.equal(out.toolCalls.at(-1).decision,'ALLOW');
+  assert.equal(d.calls.length,1);
+  ok();
+}
+assert.equal(passed,20);console.log(`RUMBO Code Mode V1: ${passed}/20 PASS`);})().catch(e=>{console.error(e);process.exitCode=1;});

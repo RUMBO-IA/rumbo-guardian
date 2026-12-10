@@ -91,6 +91,8 @@ function createCapabilityRuntime(options={}){
   const trustedAdapterIds=new Set(options.trustedSandboxAdapterIds||[]);
   const verifyAttestation=typeof options.verifySandboxAttestation==='function'?options.verifySandboxAttestation:null;
 
+  const validateToolProposal=typeof options.validateToolProposal==='function'?options.validateToolProposal:null;
+
   async function dispatchProposal(proposal={}){
     try{assertDataOnly(proposal);}catch(err){
       return {decision:'DENY',stage:'proposal_validation',reason:String(err.message||err),executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null};
@@ -137,8 +139,9 @@ function createCapabilityRuntime(options={}){
         toolCalls.push({tool:'',decision:'DENY',stage:'tool_wire_validation',executed:false,invocationAttempted:false,effectOutcome:'NOT_ATTEMPTED',receipt:null});
         return JSON.stringify(denied);
       }
-      const result=await dispatchProposal(proposal);
-      toolCalls.push({tool:String(proposal.tool||''),decision:result.decision,stage:result.stage,executed:result.executed===true,invocationAttempted:result.invocationAttempted===true,effectOutcome:result.effectOutcome||null,receipt:result.receipt||null});
+      const denial=validateToolProposal?.(proposal);
+      const result=denial||await dispatchProposal(proposal);
+      toolCalls.push({tool:typeof proposal?.tool==='string'?proposal.tool:'',decision:result.decision,stage:result.stage,executed:result.executed===true,invocationAttempted:result.invocationAttempted===true,effectOutcome:result.effectOutcome||null,receipt:result.receipt||null});
       return JSON.stringify(result);
     };
     const capabilities=Object.freeze({
@@ -150,11 +153,11 @@ function createCapabilityRuntime(options={}){
     try{
       resultJson=await sandboxAdapter.run({requestJson:JSON.stringify(cloneDataUnchecked(request)),nonce,attestation:cloneData(attestation),capabilities});
     }catch(err){
-      return {decision:'DENY',stage:'sandbox_error',reason:'sandbox_execution_error',error:String(err&&err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls};
+      return {decision:'DENY',stage:'sandbox_error',reason:'sandbox_execution_error',error:String(err&&err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls:toolCalls.slice()};
     }
     let result;
     try{result=parseJsonWire(resultJson,'sandbox_result');}
-    catch(err){return {decision:'DENY',stage:'sandbox_result_validation',reason:String(err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls};}
+    catch(err){return {decision:'DENY',stage:'sandbox_result_validation',reason:String(err.message||err),executed:true,executionOutcome:'FAILED_OR_UNKNOWN',toolCalls:toolCalls.slice()};}
     return {
       decision:'ALLOW',
       stage:'sandbox_completed',
@@ -162,7 +165,7 @@ function createCapabilityRuntime(options={}){
       executionOutcome:'COMPLETED',
       adapterId,
       result,
-      toolCalls,
+      toolCalls:toolCalls.slice(),
       runtimePolicyVersion:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'
     };
   }

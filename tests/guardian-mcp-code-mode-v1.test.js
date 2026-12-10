@@ -1,0 +1,41 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {DEFAULT_IMAGE}=require('../docker-sandbox-adapter-v1.js');
+const {createReadOnlyMcpDispatcher,createGuardianReadOnlyCodeModeRuntime}=require('../openai-publication/rumbo-guardian/code-mode-runtime.js');
+const Contract=require('../openai-publication/rumbo-guardian/mcp-contract.js');
+(async()=>{
+ const {dispatcher,toolCatalog}=createReadOnlyMcpDispatcher();
+ const tools=dispatcher.listTools();
+ assert.equal(tools.length,4);
+ assert.ok(tools.every(x=>x.effect==='read'));
+ assert.equal(toolCatalog.find(x=>x.name==='analyze_url').title,'Analyze suspicious URL');
+ assert.equal(toolCatalog.find(x=>x.name==='verify_ledger').inputSchema.properties.ledger.additionalProperties,true);
+ const valid=await dispatcher.dispatch({tool:'explain_signal',action:{id:'signal-test',effect:'read'},input:{code:'urgency'}});
+ assert.equal(valid.decision,'ALLOW');
+ assert.equal(valid.data.supported,true);
+ assert.equal(valid.receipt.protocolVersion,'2025-06-18');
+ const unknown=await dispatcher.dispatch({tool:'not-a-tool',action:{id:'unknown',effect:'read'},input:{}});
+ assert.equal(unknown.decision,'DENY');
+ const write=await dispatcher.dispatch({tool:'explain_signal',action:{id:'write',effect:'write'},input:{code:'urgency'}});
+ assert.equal(write.decision,'DENY');
+ const malformed=await dispatcher.dispatch({tool:'analyze_url',action:{id:'bad-schema',effect:'read'},input:{url:42}});
+ assert.equal(malformed.decision,'DENY');
+ assert.equal(malformed.stage,'mcp_schema_validation');
+ const originalHandler=Contract.handleMcpRequest;
+ try {
+  Contract.handleMcpRequest=async()=>({result:{structuredContent:{code:'constructor',explanation:()=> 'unexpected',supported:true}}});
+  const invalidOutput=await dispatcher.dispatch({tool:'explain_signal',action:{id:'bad-output',effect:'read'},input:{code:'constructor'}});
+  assert.equal(invalidOutput.decision,'DENY');
+  assert.equal(invalidOutput.stage,'mcp_result_validation');
+  assert.match(invalidOutput.reason,/mcp_output_schema_invalid/);
+  Contract.handleMcpRequest=async()=>({result:{structuredContent:{valid:true,entries:1,brokenAt:null,reason:'none',rootHash:'abc'}}});
+  const validLedger=await dispatcher.dispatch({tool:'verify_ledger',action:{id:'valid-ledger-output',effect:'read'},input:{ledger:{}}});
+  assert.equal(validLedger.decision,'ALLOW');
+  assert.equal(validLedger.data.entries,1);
+ } finally { Contract.handleMcpRequest=originalHandler; }
+ const runtime=createGuardianReadOnlyCodeModeRuntime({sandboxOptions:{imageRef:DEFAULT_IMAGE}});
+ assert.equal(runtime.catalogSize,4);
+ assert.equal(runtime.sandboxImage,DEFAULT_IMAGE);
+ assert.ok(runtime.sandboxAdapterId.startsWith('rumbo-docker-desktop-wsl2-v1:'));
+ console.log('RUMBO Guardian read-only MCP Code Mode: 9/9 PASS');
+})().catch(e=>{console.error(e.stack||e);process.exitCode=1;});

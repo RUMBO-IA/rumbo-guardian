@@ -1,0 +1,14 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {DEFAULT_IMAGE,POLICY}=require('../docker-sandbox-adapter-v1.js');
+const {createDockerCodeModeRuntime}=require('../docker-code-mode-runtime-v1.js');
+const dispatcher={listTools(){return[{name:'mcp.echo',effect:'read'}]},async dispatch(){return{decision:'DENY'}}};
+const toolCatalog=[{name:'mcp.echo',effect:'read',inputSchema:{type:'object',properties:{value:{type:'string'}},required:['value'],additionalProperties:false}}];
+const runtime=createDockerCodeModeRuntime({dispatcher,toolCatalog});
+assert.equal(runtime.policyVersion,'RUMBO_CODE_MODE_V1');
+assert.equal(runtime.sandboxImage,DEFAULT_IMAGE);
+assert.ok(runtime.sandboxAdapterId.startsWith('rumbo-docker-desktop-wsl2-v1:'));
+assert.equal(runtime.sandboxPolicy.network,POLICY.network);
+assert.equal(runtime.sandboxPolicy.readonlyRootfs,true);
+assert.equal(typeof runtime.runCode,'function');
+console.log('RUMBO Docker Code Mode composition: 5/5 PASS');
