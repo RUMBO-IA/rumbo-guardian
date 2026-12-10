@@ -5,6 +5,7 @@ const { promisify, TextDecoder } = require('node:util');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DEFAULT_WIRE_LIMITS, strictParseJsonWire } = require('./strict-json-wire-v7.js');
 
 const DEFAULT_IMAGE = 'node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694';
 const PROFILE = 'RUMBO_DOCKER_DESKTOP_WSL2_V1';
@@ -464,7 +465,7 @@ function createDockerSandboxAdapter(options = {}) {
       await assertDockerDaemonIdentity();
       const resultJson = await new Promise((resolve, reject) => {
         let stdoutBuffer = '';
-        const stdoutDecoder = new TextDecoder('utf-8', { fatal: true });
+        const stdoutDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
         let stdoutBytes = 0;
         let stderrBytes = 0;
         let resultValue;
@@ -505,8 +506,12 @@ function createDockerSandboxAdapter(options = {}) {
         const handleLine = line => {
           if (failure || finished) return;
           if (Buffer.byteLength(line, 'utf8') > POLICY.maxRpcFrameBytes) throw new Error('sandbox_rpc_frame_limit');
-          let msg;
-          try { msg = JSON.parse(line); } catch { throw new Error('sandbox_protocol_invalid_json'); }
+          const msg = strictParseJsonWire(line, 'sandbox_protocol', {
+            maxBytes: POLICY.maxRpcFrameBytes,
+            // A result frame adds an object and a type field around the result.
+            maxDepth: DEFAULT_WIRE_LIMITS.maxDepth + 1,
+            maxNodes: DEFAULT_WIRE_LIMITS.maxNodes + 2
+          });
           if (!isRecord(msg)) throw new Error('sandbox_protocol_message_invalid');
           if (resultValue !== undefined) throw new Error('sandbox_message_after_result');
           if (msg.type === 'rpc') {

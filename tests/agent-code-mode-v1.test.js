@@ -2,7 +2,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {createCodeModeRuntime,MAX_CODE_BYTES}=require('../agent-code-mode-v1.js');
-const catalog=[{name:'mcp.linear.listIssues',effect:'read',title:'List project issues',description:'Lists issues for one project using its identifier.',annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false},inputSchema:{type:'object',properties:{projectId:{type:'string',minLength:1}},required:['projectId'],additionalProperties:false},outputSchema:{type:'object',properties:{issues:{type:'array',items:{type:'object'}}},required:['issues'],additionalProperties:false}}];
+const catalog=[{name:'mcp.linear.listIssues',effect:'read',title:'List project issues',description:'Lists issues for one project using its identifier.',annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false},inputSchema:{type:'object',properties:{projectId:{type:'string',minLength:1}},required:['projectId'],additionalProperties:false},outputSchema:{type:'object',properties:{issues:{type:'array',items:{type:'object',additionalProperties:true}}},required:['issues'],additionalProperties:false}}];
 function dispatcher(){return{calls:[],listTools(){return[{name:'mcp.linear.listIssues',effect:'read',handler:()=> 'never exposed'}];},async dispatch(p){this.calls.push(p);return{decision:'ALLOW',stage:'executed',executed:true,invocationAttempted:true,effectOutcome:'SUCCEEDED',receipt:{tool:p.tool,actionId:p.action.id}};}};}
 function adapter(run){return{id:'test-hard-sandbox',async attest({nonce}){return{adapterId:this.id,nonce,hardIsolation:true,networkIsolation:true,filesystemIsolation:true,processIsolation:true,hostProcessDenied:true,toolAccessMode:'mediated-only',proof:'fixture-proof'};},async run(input){return run(input);}};}
 (async()=>{let passed=0;const ok=()=>passed++;
@@ -26,4 +26,56 @@ function adapter(run){return{id:'test-hard-sandbox',async attest({nonce}){return
 {const d=dispatcher();const rootSchema=[{...catalog[0],inputSchema:{type:'object',properties:{},required:['projectId'],additionalProperties:{type:'string'}}}];const rootRuntime=createCodeModeRuntime({dispatcher:d,toolCatalog:rootSchema});const root=await rootRuntime.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'schema-additional-root',effect:'read'},input:{projectId:'p-1'}});assert.equal(root.decision,'ALLOW');assert.equal(d.calls.length,1);const nestedDispatcher=dispatcher();const nestedSchema=[{...catalog[0],inputSchema:{type:'object',properties:{payload:{type:'object',properties:{},required:['projectId'],additionalProperties:{type:'string'}}},required:['payload'],additionalProperties:false}}];const nestedRuntime=createCodeModeRuntime({dispatcher:nestedDispatcher,toolCatalog:nestedSchema});const nested=await nestedRuntime.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'schema-additional-nested',effect:'read'},input:{payload:{projectId:'p-1'}}});assert.equal(nested.decision,'ALLOW');assert.equal(nestedDispatcher.calls.length,1);ok();}
 {const d=dispatcher();const enumCatalog=[{...catalog[0],inputSchema:{type:'object',properties:{states:{type:'array',items:{type:'string',enum:['queued','running','done']}}},required:['states'],additionalProperties:false}}];const r=createCodeModeRuntime({dispatcher:d,toolCatalog:enumCatalog});const good=await r.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'enum-good',effect:'read'},input:{states:['queued','done']}});const bad=await r.dispatchProposal({tool:'mcp.linear.listIssues',action:{id:'enum-bad',effect:'read'},input:{states:['blocked']}});assert.equal(good.decision,'ALLOW');assert.equal(bad.decision,'DENY');assert.equal(bad.stage,'tool_input_schema_validation');assert.equal(d.calls.length,1);ok();}
 {const d=dispatcher();let attestCalls=0;let completeAttestation;const a=adapter(async()=>JSON.stringify({ok:true}));a.attest=async({nonce})=>{attestCalls++;return await new Promise(resolve=>{completeAttestation=()=>resolve({adapterId:a.id,nonce,hardIsolation:true,networkIsolation:true,filesystemIsolation:true,processIsolation:true,hostProcessDenied:true,toolAccessMode:'mediated-only',proof:'admission-proof'});});};const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async(x,{nonce})=>x.proof==='admission-proof'&&x.nonce===nonce});const first=r.runCode({language:'javascript',code:'1'});assert.equal(attestCalls,1);const second=await r.runCode({language:'javascript',code:'1'});assert.equal(second.decision,'DENY');assert.equal(second.stage,'sandbox_admission');assert.equal(attestCalls,1);completeAttestation();const completed=await first;assert.equal(completed.decision,'ALLOW');ok();}
-assert.equal(passed,18);console.log(`RUMBO Code Mode V1: ${passed}/18 PASS`);})().catch(e=>{console.error(e);process.exitCode=1;});
+{
+  const d=dispatcher();
+  const withSchema=inputSchema=>createCodeModeRuntime({dispatcher:d,toolCatalog:[{...catalog[0],inputSchema}]});
+  for(const constraint of [{const:{}},{enum:[{}]}]){
+    const r=withSchema({type:'object',properties:{},additionalProperties:false,...constraint});
+    const proposal={tool:catalog[0].name,action:{id:'empty-input',effect:'read'}};
+    const missing=await r.dispatchProposal(proposal);
+    assert.equal(missing.stage,'tool_input_schema_validation');
+    assert.equal(missing.reason,'$input:type_mismatch:object');
+    assert.equal((await r.dispatchProposal({...proposal,input:{}})).decision,'ALLOW');
+  }
+  assert.equal(d.calls.length,2);
+
+  for(const [child,reason] of [
+    [{type:'string',enum:'bad'},/invalid_enum_schema/],
+    [{type:'string',enum:[]},/invalid_enum_schema/],
+    [{type:'string',maxLength:'5'},/invalid_schema_constraint:maxLength/],
+    [{type:'number',minimum:'1'},/invalid_schema_constraint:minimum/],
+    [{type:'array',items:{type:'string'},maxItems:1.5},/invalid_schema_constraint:maxItems/],
+    [{type:'object'},/additional_properties_policy_required/]
+  ]){
+    assert.throws(()=>withSchema({
+      type:'object',properties:{value:child},additionalProperties:false
+    }),reason);
+  }
+  ok();
+}
+{
+  const d=dispatcher();
+  const tool=catalog[0].name;
+  const action={id:'proposal',effect:'read'};
+  const padded={tool:' '+tool+' ',action,input:{projectId:42}};
+  const a=adapter(async({capabilities})=>{
+    const results=[];
+    for(const raw of ['{','null',JSON.stringify(padded),...[
+      {accessToken:'blocked'},{projectId:42},{projectId:'allowed'}
+    ].map(input=>JSON.stringify({tool,action,input}))]){
+      results.push(JSON.parse(await capabilities.invokeToolJson(raw)).stage);
+    }
+    return JSON.stringify(results);
+  });
+  const r=createCodeModeRuntime({dispatcher:d,toolCatalog:catalog,sandboxAdapter:a,trustedSandboxAdapterIds:[a.id],verifySandboxAttestation:async()=>true});
+  assert.equal((await r.dispatchProposal(padded)).reason,'unknown_tool');
+  const out=await r.runCode({language:'javascript',code:'1'});
+  const stages=['tool_wire_validation','tool_wire_validation','tool_wire_validation','tool_input_secret_guard','tool_input_schema_validation','executed'];
+  assert.deepEqual(out.result,stages);
+  assert.deepEqual(out.toolCalls.map(call=>call.stage),stages);
+  assert.ok(out.toolCalls.slice(0,-1).every(call=>call.decision==='DENY'&&!call.invocationAttempted&&call.receipt===null));
+  assert.equal(out.toolCalls.at(-1).decision,'ALLOW');
+  assert.equal(d.calls.length,1);
+  ok();
+}
+assert.equal(passed,20);console.log(`RUMBO Code Mode V1: ${passed}/20 PASS`);})().catch(e=>{console.error(e);process.exitCode=1;});

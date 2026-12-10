@@ -538,12 +538,15 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     const { adapter } = createDockerSandboxAdapter({execFile,spawn,timeoutMs:1000});
     const nonce='7'.repeat(64);
     const att=await adapter.attest({nonce,profile:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'});
+    let settleHostCall;
+    const hostCall = new Promise(resolve => { settleHostCall = resolve; });
     await assert.rejects(adapter.run({
       requestJson:JSON.stringify({language:'javascript',code:'return 1;'}),nonce,attestation:att,
-      capabilities:{toolsJson:'[]',describeToolJson:async()=> '{}',invokeToolJson:async()=>new Promise(resolve=>setTimeout(()=>resolve('{"decision":"ALLOW"}'),1600))}
+      capabilities:{toolsJson:'[]',describeToolJson:async()=> '{}',invokeToolJson:()=>hostCall}
     }),/sandbox_host_calls_pending_at_deadline:1/);
     await assert.rejects(adapter.attest({nonce:'b'.repeat(64),profile:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'}),/sandbox_concurrency_limit/);
-    await new Promise(resolve=>setTimeout(resolve,700));
+    settleHostCall('{"decision":"ALLOW"}');
+    await new Promise(resolve => setImmediate(resolve));
     const recovered=await adapter.attest({nonce:'c'.repeat(64),profile:'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE'});
     assert.equal(recovered.networkIsolation,true);
     ok();
@@ -669,8 +672,37 @@ function fakeSpawn(rpcCount = 1, rpcArg = '{"tool":"mcp.echo"}') {
     ok();
   }
 
-  assert.equal(passed, 29);
-  console.log('RUMBO Docker sandbox adapter: ' + passed + '/29 PASS');
+  {
+    for (const [frame, reason] of [
+      ['{"type":"result","result":{"value":1,"value":2}}', /sandbox_protocol_duplicate_key/],
+      ['{"type":"result","result":1.0}', /sandbox_protocol_non_canonical_number/]
+    ]) {
+      const spawn = () => {
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => true;
+        child.stdin.once('data', () => {
+          child.stdout.write(frame + '\n');
+          setImmediate(() => child.emit('close', 0, null));
+        });
+        return child;
+      };
+      const { adapter } = createDockerSandboxAdapter({ execFile: fakeExecFile(), spawn });
+      const nonce = 'f'.repeat(64);
+      const attestation = await adapter.attest({ nonce, profile: 'RUMBO_AGENT_CAPABILITY_RUNTIME_V7_STRICT_WIRE' });
+      await assert.rejects(adapter.run({
+        requestJson: JSON.stringify({ language: 'javascript', code: 'return 1;' }),
+        nonce, attestation,
+        capabilities: { toolsJson: '[]', describeToolJson: async () => '{}', invokeToolJson: async () => '{}' }
+      }), reason);
+    }
+    ok();
+  }
+
+  assert.equal(passed, 30);
+  console.log('RUMBO Docker sandbox adapter: ' + passed + '/30 PASS');
 })()
   .catch(error => { console.error(error.stack || error); process.exitCode = 1; })
   .finally(() => {

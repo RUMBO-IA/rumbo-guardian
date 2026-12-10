@@ -48,7 +48,13 @@ Tool argument schemas must be explicit top-level object schemas with unknown top
 
 ## Cleanup and quarantine
 
-Every probe and execution container is labelled `org.rumbo.guardian.code-mode.managed=true` and with the adapter identity. If two bounded removal attempts fail, the adapter retains that exact container name in a quarantine capped at one orphan. Before another `attest` or `run`, it enumerates Docker container names and recognises only the sandbox's reserved `rumbo-code-<24 hex>` and `rumbo-attest-<24 hex>` names. A quarantined name is removed only after the daemon confirms it exists; if it is absent, the in-memory quarantine is cleared. Any matching residual not owned by the current adapter instance causes fail-closed admission, including after a host-process restart; it is not deleted automatically. Operators can locate labelled residual resources with `docker ps -a --filter label=org.rumbo.guardian.code-mode.managed=true` and must manually inspect/remove unknown residuals before resuming. If Docker cannot enumerate containers or reconcile a known quarantine, admission fails closed.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:269303fb6d688ef6ffdedb31c1234f35561c3ea71b72b06f63a21c93e2860dde -->
+
+Every probe and execution container is labelled `org.rumbo.guardian.code-mode.managed=true` and with the adapter identity. If two bounded removal attempts fail, the adapter retains that exact container name in a quarantine capped at one orphan. Before another `attest` or `run`, it enumerates Docker container names and recognises only the sandbox's reserved `rumbo-code-<24 hex>` and `rumbo-attest-<24 hex>` names. A quarantined name is removed only after the daemon confirms it exists; if it is absent, the in-memory quarantine is cleared. Any matching residual not owned by the current adapter instance causes fail-closed admission, including after a host-process restart; it is not deleted automatically. For manual recovery, identify the endpoint pinned by the adapter and the Engine ID it recorded during attestation. Clear `DOCKER_CONTEXT` from the recovery shell and explicitly set `--host "<pinned-endpoint>"` on every recovery command. Run `docker --host "<pinned-endpoint>" info --format '{{.ID}}'` and confirm the ID matches before listing residuals with `docker --host "<pinned-endpoint>" ps -a --filter label=org.rumbo.guardian.code-mode.managed=true`. Manually inspect unknown residuals on that endpoint. Confirm the Engine ID again before removing a verified residual with `docker --host "<pinned-endpoint>" rm -f "<container-name>"`. Stop if the endpoint or expected ID is unknown, the daemon is unreachable, or its ID differs. If Docker cannot enumerate containers or reconcile a known quarantine, admission fails closed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Attestation semantics
 
